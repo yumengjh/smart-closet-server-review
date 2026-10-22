@@ -58,4 +58,5 @@ public class LocalBlobStore implements BlobStore {
         return out;
     }
     @Override public String kind() { return "local"; }
+    @Override public String location() { return "local:" + root; }
 }

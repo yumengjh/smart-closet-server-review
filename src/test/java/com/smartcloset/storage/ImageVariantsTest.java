@@ -73,6 +73,56 @@ class ImageVariantsTest {
         assertNull(variants.variant("workflows/missing/original.jpg", 480, false));
     }
 
+    @Test void switchingModesNeedsNoManualStep() throws Exception {
+        // A directory store stands in for the bucket: originals and copies both live in it, as on a real bucket.
+        var bucketA = new LocalBlobStore(dir.resolve("bucket-a"));
+        bucketA.put("workflows/s/step-1.png", cutout(800, 1000), "image/png");
+        Path cache = dir.resolve("cache");
+
+        // Local mode: copies only on this disk, nothing under variants/ in the bucket.
+        var local = new ImageVariants(bucketA, cache, false);
+        assertNull(local.variant("workflows/s/step-1.png", 320, true).bucketKey());
+        local.variant("workflows/s/step-1.png", 960, false);
+        assertEquals(0, local.reconcile(), "nothing to do in local mode");
+        assertFalse(Files.exists(dir.resolve("bucket-a/variants")));
+
+        // Switch to bucket mode: the start-up check uploads every copy already made, not only the ones asked for.
+        var inBucket = new ImageVariants(bucketA, cache, true);
+        assertEquals(2, inBucket.reconcile());
+        assertEquals(2, countFiles(dir.resolve("bucket-a/variants")));
+        assertEquals(0, inBucket.reconcile(), "a second start finds everything in place");
+        var copy = inBucket.variant("workflows/s/step-1.png", 320, true);
+        assertTrue(Files.isRegularFile(bucketA.path(copy.bucketKey())), "served from the bucket");
+
+        // Someone clears variants/ in the bucket: the next start puts the copies back.
+        deleteTree(dir.resolve("bucket-a/variants"));
+        assertEquals(2, inBucket.reconcile());
+        assertTrue(Files.isRegularFile(bucketA.path(copy.bucketKey())));
+
+        // Another bucket (or prefix): markers name bucket A, so the copies are uploaded again, also on first use.
+        var bucketB = new LocalBlobStore(dir.resolve("bucket-b"));
+        bucketB.put("workflows/s/step-1.png", Files.readAllBytes(bucketA.path("workflows/s/step-1.png")), "image/png");
+        Files.setLastModifiedTime(bucketB.path("workflows/s/step-1.png"), Files.getLastModifiedTime(bucketA.path("workflows/s/step-1.png")));
+        var moved = new ImageVariants(bucketB, cache, true);
+        var onUse = moved.variant("workflows/s/step-1.png", 320, true);
+        assertTrue(Files.isRegularFile(bucketB.path(onUse.bucketKey())), "uploaded to the new bucket on first use");
+        assertEquals(1, moved.reconcile(), "the other copy follows at start-up");
+
+        // Back to local: copies are still on this disk and are served from it.
+        var back = new ImageVariants(bucketB, cache, false);
+        var again = back.variant("workflows/s/step-1.png", 320, true);
+        assertNull(again.bucketKey());
+        assertFalse(again.created(), "no copy is made again");
+    }
+
+    static long countFiles(Path root) throws Exception {
+        try (var walk = Files.walk(root)) { return walk.filter(Files::isRegularFile).count(); }
+    }
+
+    static void deleteTree(Path root) throws Exception {
+        try (var walk = Files.walk(root)) { for (Path p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(p); }
+    }
+
     @Test void storedMediaServesCopiesWithRevalidationHeaders() throws Exception {
         var store = new LocalBlobStore(dir.resolve("data"));
         store.put("workflows/c/step-1.png", cutout(800, 1000), "image/png");

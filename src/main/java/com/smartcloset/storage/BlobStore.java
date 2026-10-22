@@ -16,6 +16,8 @@ public interface BlobStore {
 
     /** Durable once it returns: callers commit the database only after this. */
     void put(String key, byte[] bytes, String contentType) throws IOException;
+    /** With a Cache-Control the object is served with (content-addressed copies are immutable); ignored locally. */
+    default void put(String key, byte[] bytes, String contentType, String cacheControl) throws IOException { put(key, bytes, contentType); }
     /** The bytes, or null when the object does not exist. */
     byte[] get(String key) throws IOException;
     boolean exists(String key) throws IOException;
@@ -29,8 +31,12 @@ public interface BlobStore {
     }
     /** A time-limited direct link the browser can fetch without the server, when the backend has one. */
     default Optional<Link> link(String key, Duration window) { return Optional.empty(); }
+    /** Link for garment and processing images, which may go through a CDN; personal images always use {@link #link}. */
+    default Optional<Link> sharedLink(String key, Duration window) { return link(key, window); }
     /** "local" or "s3". */
     String kind();
+    /** Which store this is (bucket and prefix, or directory): records of an upload are only valid for the same one. */
+    default String location() { return kind(); }
 
     /** A direct link and the moment it stops working. */
     record Link(URI uri, long expiresAtMs) {}

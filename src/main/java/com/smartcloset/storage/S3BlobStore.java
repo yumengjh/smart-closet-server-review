@@ -23,6 +23,13 @@ public class S3BlobStore implements BlobStore {
     public record Head(long size, String sha256) {}
 
     private static final int ATTEMPTS = 3;
+    /** Remembered versions, so a thumbnail request does not cost a HEAD; puts and deletes here keep them current. */
+    private static final int VERSIONS = 20_000;
+    private static final long VERSION_TTL_MS = Duration.ofHours(1).toMillis();
+    private record Remembered(String version, long atMs) {}
+    private final Map<String, Remembered> versions = java.util.Collections.synchronizedMap(new LinkedHashMap<>(256, .75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Remembered> eldest) { return size() > VERSIONS; }
+    });
     private final StorageSettings settings;
     private final SigV4 signer;
     private final HttpClient http;
@@ -38,13 +45,18 @@ public class S3BlobStore implements BlobStore {
 
     public StorageSettings settings() { return settings; }
 
-    @Override public void put(String key, byte[] bytes, String contentType) throws IOException {
+    @Override public void put(String key, byte[] bytes, String contentType) throws IOException { put(key, bytes, contentType, null); }
+
+    @Override public void put(String key, byte[] bytes, String contentType, String cacheControl) throws IOException {
         String sha = SigV4.hex(SigV4.sha256(bytes));
         var headers = new TreeMap<String, String>();
         headers.put("content-type", contentType);
+        if (cacheControl != null) headers.put("cache-control", cacheControl);
         headers.put("x-amz-meta-sha256", sha);
+        versions.remove(key);
         var response = send("PUT", objectPath(key), Map.of(), headers, bytes, sha);
         if (response.statusCode() / 100 != 2) throw failure("上传", key, response);
+        versions.put(key, new Remembered(sha, clock.millis()));
     }
 
     @Override public byte[] get(String key) throws IOException {
@@ -56,10 +68,15 @@ public class S3BlobStore implements BlobStore {
 
     @Override public boolean exists(String key) throws IOException { return head(key) != null; }
 
-    /** One HEAD: the content hash the upload recorded, else the size. */
+    /** The content hash the upload recorded, else the size: remembered for an hour, otherwise one HEAD. */
     @Override public String version(String key) throws IOException {
+        var remembered = versions.get(key);
+        if (remembered != null && clock.millis() - remembered.atMs() < VERSION_TTL_MS) return remembered.version();
         var head = head(key);
-        return head == null ? null : head.sha256() != null ? head.sha256() : String.valueOf(head.size());
+        if (head == null) { versions.remove(key); return null; }
+        String version = head.sha256() != null ? head.sha256() : String.valueOf(head.size());
+        versions.put(key, new Remembered(version, clock.millis()));
+        return version;
     }
 
     /** Null when the object does not exist. */
@@ -72,6 +89,7 @@ public class S3BlobStore implements BlobStore {
     }
 
     @Override public void delete(String key) throws IOException {
+        versions.remove(key);
         var response = send("DELETE", objectPath(key), Map.of(), new TreeMap<>(), null, SigV4.EMPTY_SHA256);
         if (response.statusCode() != 404 && response.statusCode() / 100 != 2) throw failure("删除", key, response);
     }
@@ -123,7 +141,18 @@ public class S3BlobStore implements BlobStore {
         return Optional.of(new Link(URI.create(origin() + path + "?" + query), (at.getEpochSecond() + expires) * 1000));
     }
 
+    /** Through the CDN when one is configured: signed for the CDN, stamped at the window start like presigned links. */
+    @Override public Optional<Link> sharedLink(String key, Duration window) {
+        var cdn = settings.cdn();
+        if (cdn == null) return link(key, window);
+        long w = window.toSeconds(), stamp = clock.instant().getEpochSecond() / w * w;
+        // The CDN's origin is the bucket itself, so its paths are the object keys (with the prefix), never path-style.
+        String path = "/" + SigV4.encode(settings.prefix() + BlobStore.checked(key), false);
+        return Optional.of(new Link(CdnSigner.sign(cdn, path, stamp), (stamp + cdn.validity().toSeconds()) * 1000));
+    }
+
     @Override public String kind() { return "s3"; }
+    @Override public String location() { return "s3:" + settings.endpoint() + "/" + settings.bucket() + "/" + settings.prefix(); }
 
     private HttpResponse<byte[]> send(String method, String path, Map<String, String> query, TreeMap<String, String> extra, byte[] body, String payloadHash) throws IOException {
         StorageException last = null;

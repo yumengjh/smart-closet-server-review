@@ -13,8 +13,11 @@ import org.springframework.web.context.request.ServletRequestAttributes;
  * request (the outfit canvas loads with crossOrigin=use-credentials and reads pixels) is proxied instead, because a
  * credentialed cross-origin redirect turns the Origin into "null", which no bucket CORS rule can answer.
  *
- * <p>Shared images also come in smaller copies ({@code ?w=320}, see {@link ImageVariants}) that lists and previews use;
- * those always come from the server. Local files and copies carry an ETag, so an expired cache costs a 304, not the image.
+ * <p>Shared images also come in smaller copies ({@code ?w=320}, see {@link ImageVariants}) that lists and previews use.
+ * They come from the server's disk, or, when copies live in the bucket, by the same 302 as originals. Local files and
+ * copies carry an ETag, so an expired cache costs a 304, not the image. With a CDN configured, garment images (originals
+ * and copies) are redirected to signed CDN links; personal images keep short presigned bucket links, so a deleted photo
+ * is never left in a CDN cache.
  */
 @Component
 public class StoredMedia {
@@ -41,6 +44,11 @@ public class StoredMedia {
         try { variant = variants.variant(key, width, acceptsWebp()); }
         catch (com.smartcloset.image.ProcessingException e) { return serve(key, false); } // Undecodable: the original still shows.
         if (variant == null) throw missing();
+        if (variant.bucketKey() != null && settings.redirect() && !corsRequest()) {
+            var link = store.sharedLink(variant.bucketKey(), settings.urlWindow());
+            // Which copy depends on Accept, so a cached redirect must be kept per format.
+            if (link.isPresent()) return sharedRedirect(link.get()).varyBy(HttpHeaders.ACCEPT).build();
+        }
         return file(variant.file(), MediaType.parseMediaType(variant.contentType()), variant.etag(), true);
     }
     /** Own photos, person baselines and try-on renders: never cached. */
@@ -55,18 +63,25 @@ public class StoredMedia {
             return file(path, type, "\"" + version + "\"", false);
         }
         if (settings.redirect() && !corsRequest()) {
-            var link = store.link(key, personal ? StorageSettings.PRIVATE_WINDOW : settings.urlWindow());
-            if (link.isPresent()) {
-                var redirect = ResponseEntity.status(HttpStatus.FOUND).location(link.get().uri());
-                if (personal) return redirect.header(HttpHeaders.CACHE_CONTROL, "private, no-store, max-age=0").header("Pragma", "no-cache").build();
-                // Cache the redirect no longer than the link works, keeping a minute of margin.
-                long left = (link.get().expiresAtMs() - System.currentTimeMillis()) / 1000 - 60;
-                return redirect.header(HttpHeaders.CACHE_CONTROL, "private, max-age=" + Math.max(0, Math.min(SHARED_MAX_AGE, left))).build();
+            if (personal) {
+                var link = store.link(key, StorageSettings.PRIVATE_WINDOW);
+                if (link.isPresent()) return ResponseEntity.status(HttpStatus.FOUND).location(link.get().uri())
+                        .header(HttpHeaders.CACHE_CONTROL, "private, no-store, max-age=0").header("Pragma", "no-cache").build();
+            } else {
+                var link = store.sharedLink(key, settings.urlWindow());
+                if (link.isPresent()) return sharedRedirect(link.get()).build();
             }
         }
         byte[] bytes = store.get(key);
         if (bytes == null) throw missing();
         return ok(type, personal).body(bytes);
+    }
+
+    private static ResponseEntity.HeadersBuilder<?> sharedRedirect(BlobStore.Link link) {
+        // Cache the redirect no longer than the link works, keeping a minute of margin.
+        long left = (link.expiresAtMs() - System.currentTimeMillis()) / 1000 - 60;
+        return ResponseEntity.status(HttpStatus.FOUND).location(link.uri())
+                .header(HttpHeaders.CACHE_CONTROL, "private, max-age=" + Math.max(0, Math.min(SHARED_MAX_AGE, left)));
     }
 
     private static ResponseEntity<?> file(java.nio.file.Path path, MediaType type, String etag, boolean negotiated) {

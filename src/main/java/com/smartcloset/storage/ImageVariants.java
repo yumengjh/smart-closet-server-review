@@ -25,8 +25,13 @@ import static org.bytedeco.opencv.global.opencv_imgproc.*;
  * as WebP when the browser accepts it (PNG keeps transparency, JPEG otherwise). The original stays untouched and is
  * still what downloads, the outfit canvas and processing use.
  *
- * <p>Copies are a cache on the local disk whatever stores the originals: they are named after the original's key and
- * version, so a rewritten original gets a fresh copy, and the whole directory can be deleted at any time.
+ * <p>Copies are made into a cache on the local disk, named after the original's key and version, so a rewritten
+ * original gets a fresh copy and the directory can be deleted at any time. With {@code CLOSET_STORAGE_S3_VARIANTS=bucket}
+ * each copy is also uploaded once, under {@code variants/}, so browsers fetch it from the bucket or its CDN instead of
+ * the server. A marker beside the local file records which bucket (and prefix) holds the copy, so a copy is uploaded
+ * again after a switch to another bucket. Switching modes needs no manual step: {@link #reconcile()} runs at start-up
+ * and uploads every copy on this disk the bucket lacks (copies made in local mode, a cleared {@code variants/}, a new
+ * bucket); switching back to local simply serves the copies still on this disk.
  */
 @Component
 public class ImageVariants {
@@ -34,19 +39,33 @@ public class ImageVariants {
     static final int[] WIDTHS = {160, 320, 480, 720, 960};
     private static final int WEBP_QUALITY = 82, JPEG_QUALITY = 85;
 
-    public record Variant(Path file, String contentType, String etag) {}
+    /**
+     * created: this call made the copy (the warm-up reports how many it made). bucketKey: where the copy lives in the
+     * bucket, or null when it is only on this server's disk.
+     */
+    public record Variant(Path file, String contentType, String etag, boolean created, String bucketKey) {}
+
+    /** Bucket copies are content-addressed (key and version are in the name), so caches may keep them for good. */
+    static final String IMMUTABLE = "public, max-age=31536000, immutable";
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ImageVariants.class);
 
     private final BlobStore store;
     private final Path root;
+    private final boolean bucket;
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
     // Scaling is CPU work on the request thread; a first visit to a full wardrobe must not take every core.
     private final Semaphore encoders = new Semaphore(Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
 
     @org.springframework.beans.factory.annotation.Autowired
-    public ImageVariants(BlobStore store, ClosetProperties properties) {
-        this(store, properties.storageDir().toAbsolutePath().normalize().resolve("cache").resolve("image-variants"));
+    public ImageVariants(BlobStore store, ClosetProperties properties, StorageSettings settings) {
+        this(store, properties.storageDir().toAbsolutePath().normalize().resolve("cache").resolve("image-variants"), settings.variantsInBucket());
     }
-    ImageVariants(BlobStore store, Path root) { this.store = store; this.root = root; }
+    /** Copies on this server's disk only. */
+    public ImageVariants(BlobStore store, ClosetProperties properties) {
+        this(store, properties.storageDir().toAbsolutePath().normalize().resolve("cache").resolve("image-variants"), false);
+    }
+    ImageVariants(BlobStore store, Path root) { this(store, root, false); }
+    ImageVariants(BlobStore store, Path root, boolean bucket) { this.store = store; this.root = root; this.bucket = bucket; }
 
     public static int snap(int width) {
         for (int allowed : WIDTHS) if (width <= allowed) return allowed;
@@ -67,10 +86,11 @@ public class ImageVariants {
         Path file = root.resolve(name.substring(0, 2)).resolve(name + "." + extension);
         String etag = "\"" + name + "." + extension + "\"";
         String contentType = BlobStore.contentType(file.toString());
-        if (Files.isRegularFile(file)) return new Variant(file, contentType, etag);
+        String bucketKey = bucket ? bucketKey(name + "." + extension) : null;
+        if (Files.isRegularFile(file)) return inBucket(new Variant(file, contentType, etag, false, bucketKey));
         synchronized (locks.computeIfAbsent(file.toString(), k -> new Object())) {
             try {
-                if (Files.isRegularFile(file)) return new Variant(file, contentType, etag);
+                if (Files.isRegularFile(file)) return inBucket(new Variant(file, contentType, etag, false, bucketKey));
                 byte[] original = store.get(key);
                 if (original == null) return null;
                 byte[] encoded;
@@ -78,9 +98,61 @@ public class ImageVariants {
                 try { encoded = encode(Images.sampledForWidth(original, target).image(), target, extension); }
                 finally { encoders.release(); }
                 write(file, encoded);
-                return new Variant(file, contentType, etag);
+                return inBucket(new Variant(file, contentType, etag, true, bucketKey));
             } finally { locks.remove(file.toString()); }
         }
+    }
+
+    /** Uploads the copy the first time it is needed from this bucket; on failure it is served from this server instead. */
+    private Variant inBucket(Variant variant) {
+        if (variant.bucketKey() == null || uploadedHere(variant.file())) return variant;
+        try {
+            upload(variant.file(), variant.bucketKey());
+            return variant;
+        } catch (IOException | RuntimeException e) {
+            log.warn("Thumbnail {} stays on this server for now: {}", variant.bucketKey(), e.getMessage());
+            return new Variant(variant.file(), variant.contentType(), variant.etag(), variant.created(), null);
+        }
+    }
+
+    /**
+     * Start-up check in bucket mode: every copy on this disk is put in the bucket unless its marker names this bucket
+     * and the object is there. Covers a switch from local mode, a cleared {@code variants/} and a change of bucket or
+     * prefix. One HEAD per copy, run on the low-priority warm-up thread. Returns how many copies were uploaded.
+     */
+    public int reconcile() {
+        if (!bucket || !Files.isDirectory(root)) return 0;
+        List<Path> copies;
+        try (var walk = Files.walk(root, 2)) {
+            copies = walk.filter(f -> Files.isRegularFile(f) && COPY.matcher(f.getFileName().toString()).matches()).toList();
+        } catch (IOException e) { log.warn("Cannot list thumbnails for the bucket check: {}", e.getMessage()); return 0; }
+        int uploaded = 0;
+        for (Path file : copies) {
+            String key = bucketKey(file.getFileName().toString());
+            try {
+                if (uploadedHere(file) && store.exists(key)) continue;
+                upload(file, key);
+                uploaded++;
+            } catch (IOException | RuntimeException e) {
+                log.warn("Thumbnail {} could not be uploaded now; it is served from this server until then: {}", key, e.getMessage());
+            }
+        }
+        return uploaded;
+    }
+
+    private static final java.util.regex.Pattern COPY = java.util.regex.Pattern.compile("[0-9a-f]{32}-w\\d+\\.(webp|png|jpg)");
+    private static String bucketKey(String fileName) { return "variants/" + fileName.substring(0, 2) + "/" + fileName; }
+    private static Path marker(Path file) { return file.resolveSibling(file.getFileName() + ".in-bucket"); }
+
+    /** The marker names the bucket the copy went to; a copy put in another bucket or prefix does not count. */
+    private boolean uploadedHere(Path file) {
+        try { return Files.readString(marker(file)).equals(store.location()); }
+        catch (IOException e) { return false; }
+    }
+
+    private void upload(Path file, String key) throws IOException {
+        store.put(key, Files.readAllBytes(file), BlobStore.contentType(file.toString()), IMMUTABLE);
+        Files.writeString(marker(file), store.location());
     }
 
     static byte[] encode(BufferedImage image, int width, String extension) {

@@ -22,7 +22,11 @@ public class GarmentRepository {
                        String status, String restoreStatus, long createdAtMs, long updatedAtMs, UUID latestImageJobId,
                        List<ImageOption> images, ImageProcessing imageProcessing, String name, boolean favorite) {}
     public record ImageProcessing(UUID jobId, String status, boolean stickerRequired, boolean stickerReady, UUID stickerAssetId) {}
-    public record ImageOption(UUID id, String url, String kind, String reviewStatus, boolean aiGenerated) { public ImageOption(UUID id,String url,String kind,String reviewStatus){this(id,url,kind,reviewStatus,false);} }
+    /** width/height are the stored picture's pixels, so previews can draw from a scaled copy and still lay out by the original. */
+    public record ImageOption(UUID id, String url, String kind, String reviewStatus, boolean aiGenerated, Integer width, Integer height) {
+        public ImageOption(UUID id,String url,String kind,String reviewStatus){this(id,url,kind,reviewStatus,false,null,null);}
+        public ImageOption(UUID id,String url,String kind,String reviewStatus,boolean aiGenerated){this(id,url,kind,reviewStatus,aiGenerated,null,null);}
+    }
     public record ClosetPage(List<View> items, long total, int page, int size) {}
     public record Run(UUID id, String status, long createdAtMs, String outputUrl) {}
     public record Edit(Long revision, Map<String, List<String>> fields, List<String> resetFields) {}
@@ -55,8 +59,9 @@ public class GarmentRepository {
             var effective = effective(automatic, overrides);
             var runs = jdbc.query("SELECT id,status,created_at_ms,output_url FROM workflow_job WHERE garment_id=? ORDER BY created_at_ms DESC,id DESC",
                 (rs, n) -> new Run(UUID.fromString(rs.getString(1)), rs.getString(2), rs.getLong(3), rs.getString(4)), id.toString());
-            var images = jdbc.query("SELECT a.id,j.id AS job_id,a.file_name,a.kind,a.review_status,(SELECT MIN(step_no) FROM workflow_step s WHERE s.job_id=j.id AND s.step_type='GENERATE' AND s.status='SUCCEEDED') AS generated_step FROM image_asset a JOIN workflow_job j ON a.job_id=j.id WHERE j.garment_id=? ORDER BY j.created_at_ms,a.created_at_ms,a.file_name",
-                    (rs,n) -> new ImageOption(UUID.fromString(rs.getString(1)), "/api/workflows/" + rs.getString(2) + "/files/" + rs.getString(3), rs.getString(4), rs.getString(5), "AI_ENHANCED".equals(rs.getString(4)) || "GENERATE".equals(rs.getString(4)) || rs.getObject("generated_step")!=null && rs.getString(3).matches("step-[0-5]\\.png") && Integer.parseInt(rs.getString(3).substring(5,6))>=rs.getInt("generated_step")), id.toString());
+            var images = jdbc.query("SELECT a.id,j.id AS job_id,a.file_name,a.kind,a.review_status,a.width,a.height,(SELECT MIN(step_no) FROM workflow_step s WHERE s.job_id=j.id AND s.step_type='GENERATE' AND s.status='SUCCEEDED') AS generated_step FROM image_asset a JOIN workflow_job j ON a.job_id=j.id WHERE j.garment_id=? ORDER BY j.created_at_ms,a.created_at_ms,a.file_name",
+                    (rs,n) -> new ImageOption(UUID.fromString(rs.getString(1)), "/api/workflows/" + rs.getString(2) + "/files/" + rs.getString(3), rs.getString(4), rs.getString(5), "AI_ENHANCED".equals(rs.getString(4)) || "GENERATE".equals(rs.getString(4)) || rs.getObject("generated_step")!=null && rs.getString(3).matches("step-[0-5]\\.png") && Integer.parseInt(rs.getString(3).substring(5,6))>=rs.getInt("generated_step"),
+                    (Integer) rs.getObject("width"), (Integer) rs.getObject("height")), id.toString());
             return new View(id, r.revision(), UUID.fromString(r.source()), assetUrl(r.source()), r.origin(), UUID.fromString(r.display()), assetUrl(r.display()),
                 automatic, overrides, effective, uuid(r.latest()), uuid(r.applied()), runs,
                 r.status(), r.restoreStatus(), r.created(), r.updated(), uuid(r.latestImage()), images, imageProcessing(r), jdbc.queryForObject("SELECT name FROM garment WHERE id=?", String.class, id.toString()), Boolean.TRUE.equals(jdbc.queryForObject("SELECT favorite FROM garment WHERE id=?", Boolean.class, id.toString())));
