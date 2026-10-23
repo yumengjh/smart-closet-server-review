@@ -35,4 +35,33 @@ class CutoutCheckTest {
         assertFalse(CutoutCheck.check(new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB)).damaged());
         assertFalse(CutoutCheck.check(new BufferedImage(100, 100, BufferedImage.TYPE_INT_ARGB)).damaged());
     }
+
+    /** Issue #78: an opaque cutout that kept the bed sheet slips past the ghost check. */
+    @Test void backgroundLeftAlongTheBorderIsFlagged() {
+        var img = new BufferedImage(800, 800, BufferedImage.TYPE_INT_ARGB);
+        var g = img.createGraphics();
+        g.setColor(new Color(200, 190, 180, 255)); g.fillRect(0, 500, 800, 300);   // floor kept across the lower part
+        g.setColor(new Color(20, 20, 20, 255)); g.fillRect(250, 100, 300, 500);    // trousers
+        g.dispose();
+        var r = CutoutCheck.check(img);
+        assertTrue(r.residue(), r.toString());
+        assertTrue(r.problem());
+        assertFalse(r.damaged());
+        assertTrue(r.reason().contains("边缘"));
+    }
+
+    @Test void nothingRemovedIsFlagged() {
+        var img = new BufferedImage(200, 200, BufferedImage.TYPE_INT_ARGB);
+        var g = img.createGraphics(); g.setColor(Color.GRAY); g.fillRect(0, 0, 200, 200); g.dispose();
+        var r = CutoutCheck.check(img);
+        assertTrue(r.residue(), r.toString());
+        assertTrue(r.reason().contains("背景基本没有去掉"));
+    }
+
+    @Test void aGarmentTouchingOneEdgeIsNotResidue() {
+        var img = new BufferedImage(800, 800, BufferedImage.TYPE_INT_ARGB);
+        var g = img.createGraphics(); g.setColor(Color.BLACK); g.fillRect(300, 150, 200, 650); g.dispose();   // trouser legs run off the bottom
+        var r = CutoutCheck.check(img);
+        assertFalse(r.problem(), r.toString());
+    }
 }
