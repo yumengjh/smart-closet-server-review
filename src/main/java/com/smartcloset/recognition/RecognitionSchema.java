@@ -9,13 +9,16 @@ import static com.smartcloset.recognition.Recognition.*;
 
 @Component
 public class RecognitionSchema {
-    public static final String VERSION = "garment-v7";
-    public static boolean requiresTarget(String version) { return Set.of("garment-v3", "garment-v4", "garment-v5", "garment-v6", VERSION).contains(Objects.toString(version, "")); }
+    public static final String VERSION = "garment-v8";
+    public static boolean requiresTarget(String version) { return Set.of("garment-v3", "garment-v4", "garment-v5", "garment-v6", "garment-v7", VERSION).contains(Objects.toString(version, "")); }
     /** Drawing style of the recognised image itself (D29): read in the same call, so no extra quota. */
     public static final List<String> IMAGE_STYLES = List.of("PHOTO", "ILLUSTRATION", "SKETCH", "OTHER");
     public record Field(String key, String label, List<String> options, boolean multiple, boolean suggestion) {}
     public static final List<Field> FIELDS = List.of(
         field("category", "品类", false, false, "T恤,衬衫,卫衣,毛衣,背心,吊带,马甲,开衫,夹克,牛仔外套,西装外套,大衣,羽绒服,连衣裙,背带裙,背带裤,半身裙,长裤,牛仔裤,短裤,连体衣,运动鞋,靴子,凉鞋,帽子,棒球帽,贝雷帽,渔夫帽,手提包,斜挎包,背包,围巾,腰带,袜子,眼镜,上装,下装,其他衣物"),
+        // garment-v8 (issue #91): the kinds under the category (长裤 → 西裤 / 运动裤 / 阔腿裤 …), a visible fact or unknown.
+        // Several values: a kind and a cut can both hold (西裤 + 阔腿裤).
+        field("subtype", "细分品类", true, false, "西裤,运动裤,阔腿裤,直筒裤,喇叭裤,打底裤,工装裤,休闲裤,百褶裙,A字裙,包臀裙,鱼尾裙,纱裙,衬衫裙,针织连衣裙,JSK,牛仔夹克,棒球服,飞行员夹克,风衣,冲锋衣,乐福鞋,马丁靴,帆布鞋,高跟鞋,玛丽珍鞋"),
         field("primaryColor", "主色", false, false, "黑色,白色,灰色,米色,棕色,红色,橙色,黄色,绿色,蓝色,藏蓝色,紫色,粉色,多色"),
         field("secondaryColors", "辅色", true, false, "黑色,白色,灰色,米色,棕色,红色,橙色,黄色,绿色,蓝色,藏蓝色,紫色,粉色"),
         field("patterns", "图案", true, false, "纯色,条纹,格纹,波点,花卉,图形印花,文字,标志,迷彩,动物纹,拼色,其他"),
@@ -37,8 +40,8 @@ public class RecognitionSchema {
         field("careInstructions", "洗护（需标签）", false, false, ""),
         field("visibleText", "可见文字", true, false, "")
     );
-    /** Fields added after garment-v6 that older outputs lack. */
-    static final Set<String> OPTIONAL_LEGACY = Set.of("genderFit");
+    /** Fields added after garment-v6 that older outputs lack (genderFit since v7, subtype since v8). */
+    static final Set<String> OPTIONAL_LEGACY = Set.of("genderFit", "subtype");
     private final ObjectMapper json;
     public RecognitionSchema(ObjectMapper json) { this.json = json; }
     private static Field field(String key, String label, boolean multiple, boolean suggestion, String options) {
@@ -83,8 +86,8 @@ public class RecognitionSchema {
             if (node.has("imageStyle")) { imageStyle = text(node.get("imageStyle"), 20); if (!IMAGE_STYLES.contains(imageStyle)) imageStyle = "OTHER"; }
             var attrs = node.get("attributes");
             var attrKeys = new HashSet<>(FIELDS.stream().map(Field::key).toList());
-            // Outputs before garment-v7 have no genderFit; stored and replayed results still validate.
-            if (attrs != null && attrs.isObject() && !attrs.has("genderFit")) attrKeys.removeAll(OPTIONAL_LEGACY);
+            // Outputs before garment-v7 / v8 lack genderFit / subtype; stored and replayed results still validate.
+            if (attrs != null && attrs.isObject()) for (String legacy : OPTIONAL_LEGACY) if (!attrs.has(legacy)) attrKeys.remove(legacy);
             keys(attrs, attrKeys);
             var result = new LinkedHashMap<String, Attribute>();
             for (var f : FIELDS) {
@@ -107,7 +110,7 @@ public class RecognitionSchema {
                     if (!f.suggestion() && state == State.INFERRED) throw new IllegalArgumentException();
                     result.put(f.key(), new Attribute(List.copyOf(list), state, evidence));
                 } catch (IllegalArgumentException | NullPointerException | ProcessingException invalid) {
-                    if (!Set.of("fit", "thickness", "wearingModes", "genderFit").contains(f.key())) throw invalid;
+                    if (!Set.of("fit", "thickness", "wearingModes", "genderFit", "subtype").contains(f.key())) throw invalid;
                     // Optional visual suggestions cannot invalidate otherwise usable recognition.
                     // Do not repair an unsupported inference into a claimed observed fact.
                     result.put(f.key(), new Attribute(List.of(), State.UNKNOWN, "建议格式或依据不可靠，已留空，请按实际衣物核对。"));

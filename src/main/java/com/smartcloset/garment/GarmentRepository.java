@@ -143,7 +143,10 @@ public class GarmentRepository {
         return jdbc.query("SELECT id,closet_status,name,automatic_json,overrides_json FROM garment WHERE owner_username=? AND closet_status IN ('ACTIVE','DRAFT')",(rs,n) -> {
             var automatic=rs.getString("automatic_json")==null?null:json.readValue(rs.getString("automatic_json"),Recognition.Result.class);
             var userValues=overrides(rs.getString("overrides_json"));
-            return new CategorySource(rs.getString("id"),rs.getString("closet_status"),rs.getString("name"),effective(automatic,userValues).getOrDefault("category",List.of()),userValues.containsKey("category"));
+            var fields=effective(automatic,userValues);
+            // The subtype (garment-v8) is part of what the data says, so the picture check does not repeat it as a hint.
+            String said=String.join(" ",Objects.toString(rs.getString("name"),""),String.join(" ",fields.getOrDefault("subtype",List.of()))).strip();
+            return new CategorySource(rs.getString("id"),rs.getString("closet_status"),said.isEmpty()?null:said,fields.getOrDefault("category",List.of()),userValues.containsKey("category"));
         },owner);
     }
     /** Text sources for the local semantic index: effective fields plus recognition evidence. No images, no model calls. */

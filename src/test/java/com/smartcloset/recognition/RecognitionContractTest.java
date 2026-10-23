@@ -37,7 +37,7 @@ class RecognitionContractTest {
         assertEquals("RECOGNITION_INVALID_OUTPUT",failure.code()); assertTrue(failure.getMessage().contains("没有给出衣物目标"));
     }
     @Test void oldAndNewTargetContractsRemainEnforced() {
-        for (String version : List.of("garment-v3","garment-v4","garment-v5","garment-v6","garment-v7")) assertTrue(RecognitionSchema.requiresTarget(version));
+        for (String version : List.of("garment-v3","garment-v4","garment-v5","garment-v6","garment-v7","garment-v8")) assertTrue(RecognitionSchema.requiresTarget(version));
         assertFalse(RecognitionSchema.requiresTarget("garment-v2")); assertFalse(RecognitionSchema.requiresTarget(null));
     }
     @Test void userTargetDescriptionIsFrozenVersionedDataAndCannotChangeSchema() throws Exception {
@@ -68,6 +68,21 @@ class RecognitionContractTest {
         assertEquals(Recognition.State.UNKNOWN, old.attributes().get("genderFit").status(), "outputs before garment-v7 still validate");
         assertTrue(schema.schema().path("properties").path("attributes").path("required").toString().contains("genderFit"));
         assertTrue(RecognitionSchema.field("genderFit").suggestion());
+    }
+    /** garment-v8 (issue #91): subtype is an observed kind under the category, optional for older outputs and tolerated when malformed. */
+    @Test void subtypeIsOptionalForOlderOutputsAndCanonical() {
+        var blocked = ambiguous("NO_GARMENT"); blocked.put("assessment", "NO_GARMENT");
+        ((ObjectNode) blocked.path("attributes")).remove("subtype");
+        ((ObjectNode) blocked.path("attributes")).remove("genderFit");
+        var old = schema.validate(blocked, true);
+        assertEquals(Recognition.State.UNKNOWN, old.attributes().get("subtype").status(), "outputs before garment-v8 still validate");
+        assertTrue(schema.schema().path("properties").path("attributes").path("required").toString().contains("subtype"));
+        assertFalse(RecognitionSchema.field("subtype").suggestion());
+        assertEquals("西裤", MetadataValues.canonical("subtype", "西装裤"));
+        assertEquals("运动裤", MetadataValues.canonical("subtype", "卫裤"));
+        var bad = ambiguous("NO_GARMENT"); bad.put("assessment", "NO_GARMENT");
+        ((ObjectNode) bad.path("attributes")).set("subtype", json.valueToTree(Map.of("values", List.of("西裤"), "status", "INFERRED", "evidence", "像西裤。")));
+        assertEquals(Recognition.State.UNKNOWN, schema.validate(bad, true).attributes().get("subtype").status(), "a guessed subtype is dropped, the rest still validates");
     }
     @Test void genderFitValuesAreCanonicalAndNeverObserved() {
         assertEquals("女款", MetadataValues.canonical("genderFit", "女装"));

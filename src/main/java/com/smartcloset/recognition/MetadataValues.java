@@ -21,6 +21,13 @@ public final class MetadataValues {
             if (COLOR_FAMILIES.contains(clean + "色")) return clean + "色";
         }
         if (field.equals("seasons") && Set.of("春季", "夏季", "秋季", "冬季").contains(clean)) return clean.substring(0, 1);
+        if (field.equals("subtype")) {
+            if (Set.of("西装裤", "西服裤", "正装裤").contains(clean)) return "西裤";
+            if (Set.of("运动长裤", "卫裤", "束脚裤").contains(clean)) return "运动裤";
+            if (Set.of("喇叭长裤", "微喇裤").contains(clean)) return "喇叭裤";
+            if (Set.of("jsk", "Jsk", "jumper skirt", "Jumper Skirt").contains(clean)) return "JSK";
+            if (Set.of("牛仔外套").contains(clean)) return "牛仔夹克";
+        }
         if (field.equals("genderFit")) {
             if (Set.of("女装", "女式", "女性", "女").contains(clean)) return "女款";
             if (Set.of("男装", "男式", "男性", "男").contains(clean)) return "男款";
