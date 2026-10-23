@@ -137,6 +137,15 @@ public class GarmentRepository {
             return new Sourced(projection,status);
         },owner);
     }
+    /** Issue #88: category of every garment in the closet or waiting to go in, and whether the owner set it themselves. */
+    public record CategorySource(String id,String status,String name,List<String> category,boolean userConfirmed) {}
+    public List<CategorySource> categorySources(String owner) {
+        return jdbc.query("SELECT id,closet_status,name,automatic_json,overrides_json FROM garment WHERE owner_username=? AND closet_status IN ('ACTIVE','DRAFT')",(rs,n) -> {
+            var automatic=rs.getString("automatic_json")==null?null:json.readValue(rs.getString("automatic_json"),Recognition.Result.class);
+            var userValues=overrides(rs.getString("overrides_json"));
+            return new CategorySource(rs.getString("id"),rs.getString("closet_status"),rs.getString("name"),effective(automatic,userValues).getOrDefault("category",List.of()),userValues.containsKey("category"));
+        },owner);
+    }
     /** Text sources for the local semantic index: effective fields plus recognition evidence. No images, no model calls. */
     public record CardSource(String id,long revision,String name,Map<String,List<String>> fields,String targetDescription,Map<String,String> evidence) {}
     public List<CardSource> cardSources(String owner,Collection<String> ids) {
