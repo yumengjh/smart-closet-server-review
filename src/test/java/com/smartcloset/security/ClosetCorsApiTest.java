@@ -64,6 +64,11 @@ class ClosetCorsApiTest {
             assertTrue(response.headers().firstValue("access-control-allow-methods").orElseThrow().contains(method));
             assertTrue(response.headers().firstValue("access-control-allow-headers").orElseThrow().toLowerCase().contains("idempotency-key"));
         }
+        var quick = send(request("/api/closet/quick-intakes").header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "idempotency-key,x-upload-owner,x-xsrf-token")
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()));
+        assertEquals(200, quick.statusCode(), quick.body()); cors(quick);
+        assertTrue(quick.headers().firstValue("access-control-allow-headers").orElseThrow().toLowerCase().contains("x-upload-owner"));
     }
     @Test void untrustedOriginsHeadersAndInternalCallbacksHaveNoCorsAccess() throws Exception {
         var evil = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/auth/csrf"))

@@ -40,7 +40,7 @@ public class SecurityConfiguration {
         cors.setAllowedOrigins(properties.allowedOrigins());
         cors.setAllowCredentials(true);
         cors.setAllowedMethods(List.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        cors.setAllowedHeaders(List.of("Content-Type", "X-XSRF-TOKEN", "Idempotency-Key", "Accept"));
+        cors.setAllowedHeaders(List.of("Content-Type", "X-XSRF-TOKEN", "Idempotency-Key", "X-Upload-Owner", "Accept"));
         cors.setExposedHeaders(List.of("Location", "Retry-After"));
         cors.setMaxAge(600L);
         source.registerCorsConfiguration("/api/**", cors);
