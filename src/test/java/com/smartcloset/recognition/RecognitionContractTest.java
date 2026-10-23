@@ -84,6 +84,20 @@ class RecognitionContractTest {
         ((ObjectNode) bad.path("attributes")).set("subtype", json.valueToTree(Map.of("values", List.of("西裤"), "status", "INFERRED", "evidence", "像西裤。")));
         assertEquals(Recognition.State.UNKNOWN, schema.validate(bad, true).attributes().get("subtype").status(), "a guessed subtype is dropped, the rest still validates");
     }
+    /** Real closet re-recognition: jeans came back as 长裤 with 牛仔裤 in the subtype; the category takes it back. */
+    @Test void jeansInTheSubtypeBecomeTheCategory() {
+        var result = new java.util.LinkedHashMap<String, Recognition.Attribute>();
+        result.put("category", new Recognition.Attribute(List.of("长裤"), Recognition.State.OBSERVED, "可见长裤。"));
+        result.put("subtype", new Recognition.Attribute(List.of("牛仔裤", "阔腿裤"), Recognition.State.OBSERVED, "牛仔面料，裤腿宽。"));
+        RecognitionSchema.promoteRecognisedSubtype(result);
+        assertEquals(List.of("牛仔裤"), result.get("category").values());
+        assertEquals(List.of("阔腿裤"), result.get("subtype").values());
+        var only = new java.util.LinkedHashMap<String, Recognition.Attribute>();
+        only.put("category", new Recognition.Attribute(List.of("长裤"), Recognition.State.OBSERVED, "可见长裤。"));
+        only.put("subtype", new Recognition.Attribute(List.of("牛仔裤"), Recognition.State.OBSERVED, "牛仔面料。"));
+        RecognitionSchema.promoteRecognisedSubtype(only);
+        assertEquals(Recognition.State.UNKNOWN, only.get("subtype").status());
+    }
     @Test void genderFitValuesAreCanonicalAndNeverObserved() {
         assertEquals("女款", MetadataValues.canonical("genderFit", "女装"));
         assertEquals("中性", MetadataValues.canonical("genderFit", "男女同款"));

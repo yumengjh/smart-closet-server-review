@@ -116,6 +116,7 @@ public class RecognitionSchema {
                     result.put(f.key(), new Attribute(List.of(), State.UNKNOWN, "建议格式或依据不可靠，已留空，请按实际衣物核对。"));
                 }
             }
+            promoteRecognisedSubtype(result);
             section="识别问题列表";
             var issues = node.get("issues"); if (!issues.isArray() || issues.size() > 12) throw new IllegalArgumentException();
             var warnings = new ArrayList<Issue>();
@@ -131,10 +132,18 @@ public class RecognitionSchema {
             var t = node.get("target");
             if (t != null && !t.isNull()) {
                 keys(t, Set.of("description", "worn", "bounds"));
-                String description = text(t.get("description"), 160);
+                // A long description only describes the target; keep its start rather than losing the whole recognition.
+                String description = text(t.get("description"), 600);
+                if (description.length() > 160) description = description.substring(0, 160);
                 if (description.isBlank() || !t.get("worn").isBoolean()) throw new IllegalArgumentException();
                 var b = t.get("bounds"); keys(b, Set.of("x", "y", "width", "height"));
                 double x = coordinate(b.get("x")), y = coordinate(b.get("y")), w = coordinate(b.get("width")), h = coordinate(b.get("height"));
+                // Rounding often lets the box run up to a few hundredths past the picture's edge: clip that much (as quick
+                // intake already does) and say so; a larger overshoot is still a broken box.
+                if (w > 0 && h > 0 && (x + w > 1.000001 || y + h > 1.000001) && x + w <= 1.03 && y + h <= 1.03) {
+                    w = Math.min(w, 1 - x); h = Math.min(h, 1 - y);
+                    warnings.add(new Issue("TARGET_CLIPPED", "定位框轻微越界，已裁到原图边缘；未补写识别属性。", List.of(), "可对照原图核对主目标。"));
+                }
                 if (w <= 0 || h <= 0 || x + w > 1.000001 || y + h > 1.000001) throw new IllegalArgumentException();
                 target = new Target(description, t.get("worn").asBoolean(), new Bounds(x, y, w, h));
             }
@@ -179,6 +188,17 @@ public class RecognitionSchema {
     }
     private void keys(JsonNode n, Set<String> expected) {
         if (n == null || !n.isObject() || !new HashSet<>(n.propertyNames()).equals(expected)) throw new IllegalArgumentException();
+    }
+    /**
+     * garment-v8: a subtype that is itself a category recognition writes (牛仔裤) belongs in the category. Re-recognising a
+     * real closet turned jeans into "长裤 / 牛仔裤、阔腿裤" — searches and rules keyed on 牛仔裤 then missed them.
+     */
+    static void promoteRecognisedSubtype(Map<String, Attribute> result) {
+        var category = result.get("category"); var subtype = result.get("subtype");
+        if (category == null || subtype == null || !category.values().equals(List.of("长裤")) || !subtype.values().contains("牛仔裤")) return;
+        result.put("category", new Attribute(List.of("牛仔裤"), category.status(), category.evidence()));
+        var rest = subtype.values().stream().filter(v -> !v.equals("牛仔裤")).toList();
+        result.put("subtype", rest.isEmpty() ? new Attribute(List.of(), State.UNKNOWN, subtype.evidence()) : new Attribute(rest, subtype.status(), subtype.evidence()));
     }
     private double coordinate(JsonNode n) {
         if (n == null || !n.isNumber()) throw new IllegalArgumentException();

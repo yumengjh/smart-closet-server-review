@@ -17,4 +17,16 @@ class QuickRecognitionTest {
  }
  @Test void clipsSmallBoundaryOvershootWithoutChangingVisibleAttributesOrRawEvidence(){var raw=response(.95);var parsed=parser.parse(raw);assertEquals(.93,parsed.metadata().target().bounds().height(),1e-9);assertEquals(.95,raw.path("recognition").path("target").path("bounds").path("height").asDouble());assertEquals(List.of("长裤"),parsed.metadata().attributes().get("category").values());assertEquals("TARGET_CLIPPED",parsed.metadata().issues().getFirst().code());}
  @Test void largeOvershootAndIncompleteQualityRemainInvalid(){assertThrows(ProcessingException.class,()->parser.parse(response(.99)));var raw=response(.90);((ObjectNode)raw.path("quality")).remove("personInterference");assertThrows(ProcessingException.class,()->parser.parse(raw));}
+ /** The ordinary recognise path (not only quick intake) clips a small overshoot and trims a long description instead of failing. */
+ @Test void schemaItselfClipsSmallOvershootAndTrimsLongDescriptions(){
+  var schema=new RecognitionSchema(json);
+  var rec=(ObjectNode)response(.95).path("recognition");
+  ((ObjectNode)rec.path("target")).put("description","黑色长裤".repeat(60));
+  var r=schema.validate(rec,true);
+  assertEquals(.93,r.target().bounds().height(),1e-9);
+  assertEquals(160,r.target().description().length());
+  assertTrue(r.issues().stream().anyMatch(i->i.code().equals("TARGET_CLIPPED")));
+  assertThrows(ProcessingException.class,()->schema.validate((ObjectNode)response(.99).path("recognition"),true));
+ }
 }
+
