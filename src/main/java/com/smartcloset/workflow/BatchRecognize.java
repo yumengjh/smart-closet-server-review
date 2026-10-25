@@ -113,7 +113,9 @@ public class BatchRecognize {
                 if ("SUCCEEDED".equals(status)) succeeded++;
             }
         }
-        return new View(run.id, run.total, run.submitted, run.failures.size(), completed, succeeded, run.finished, run.createdAtMs,
-            List.copyOf(run.failures.subList(0, Math.min(20, run.failures.size()))), ids);
+        // Snapshot first: a subList view of the live list throws ConcurrentModificationException if the batch thread adds a failure meanwhile.
+        var failures = List.copyOf(run.failures);
+        return new View(run.id, run.total, run.submitted, failures.size(), completed, succeeded, run.finished, run.createdAtMs,
+            failures.subList(0, Math.min(20, failures.size())), ids);
     }
 }
