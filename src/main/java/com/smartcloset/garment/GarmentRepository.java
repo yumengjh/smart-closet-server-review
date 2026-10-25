@@ -213,6 +213,7 @@ public class GarmentRepository {
         var values = new LinkedHashMap<String, List<String>>();
         for (var field : RecognitionSchema.FIELDS) values.put(field.key(), MetadataValues.canonical(field.key(), overrides.containsKey(field.key())
             ? overrides.get(field.key()) : automatic == null || !automatic.attributes().containsKey(field.key()) ? List.of() : automatic.attributes().get(field.key()).values()));
+        if (overrides.containsKey("canWearAlone")) values.put("canWearAlone", overrides.get("canWearAlone"));
         return values;
     }
     public List<UUID> list(int page, int size) {
@@ -274,15 +275,21 @@ public class GarmentRepository {
         return jdbc.queryForObject("SELECT COUNT(*) FROM garment WHERE id=? AND owner_username=? AND preset_id IS NOT NULL AND closet_status!='TRASHED'", Integer.class,
             id.toString(), com.smartcloset.security.ClosetIdentity.username()) == 1;
     }
+    static List<String> normalizeUserField(String key, List<String> values) {
+        if (!key.equals("canWearAlone")) return RecognitionSchema.normalizeValues(RecognitionSchema.field(key), values);
+        if (values == null || values.size() > 1 || values.stream().anyMatch(v -> v == null || !Set.of("yes", "no").contains(v)))
+            throw ProcessingException.invalid("可单穿标记只能是 yes 或 no。");
+        return List.copyOf(values);
+    }
     public View edit(UUID id, Edit request) {
         if (request == null || request.revision() == null) throw ProcessingException.invalid("修改元信息需要当前 revision。");
         tx.executeWithoutResult(t -> {
             var r = row(id, true); checkRevision(r, request.revision()); var values = overrides(r.overrides());
             if (request.fields() != null) for (var e : request.fields().entrySet()) {
-                var f = RecognitionSchema.field(e.getKey()); values.put(e.getKey(), RecognitionSchema.normalizeValues(f, e.getValue()));
+                values.put(e.getKey(), normalizeUserField(e.getKey(), e.getValue()));
             }
             if (request.resetFields() != null) for (String key : request.resetFields()) {
-                RecognitionSchema.field(key);
+                if (!key.equals("canWearAlone")) RecognitionSchema.field(key);
                 if (request.fields() != null && request.fields().containsKey(key)) throw ProcessingException.invalid("同一字段不能同时修改和恢复自动值。");
                 values.remove(key);
             }
@@ -321,10 +328,10 @@ public class GarmentRepository {
                 throw new ProcessingException(HttpStatus.CONFLICT, "STICKER_NOT_READY", "贴纸尚未制作完成，请继续处理；如需先入柜，请明确选择暂用上传原图。");
             var values = overrides(current.overrides());
             if (request.fields() != null) for (var entry : request.fields().entrySet()) {
-                values.put(entry.getKey(), RecognitionSchema.normalizeValues(RecognitionSchema.field(entry.getKey()), entry.getValue()));
+                values.put(entry.getKey(), normalizeUserField(entry.getKey(), entry.getValue()));
             }
             if (request.resetFields() != null) for (String key : request.resetFields()) {
-                RecognitionSchema.field(key);
+                if (!key.equals("canWearAlone")) RecognitionSchema.field(key);
                 if (request.fields() != null && request.fields().containsKey(key)) throw ProcessingException.invalid("同一字段不能同时修改和恢复自动值。");
                 values.remove(key);
             }

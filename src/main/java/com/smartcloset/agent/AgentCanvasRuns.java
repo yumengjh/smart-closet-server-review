@@ -98,7 +98,8 @@ public class AgentCanvasRuns {
             run.emit.accept("workspace_result",Map.of("runId",run.id,"workspaceId",run.workspace,"sessionId",session,"boardIds",List.copyOf(run.boardIds),"status",status,"message",message));
         }
         var result=new LinkedHashMap<String,Object>();result.put("status",status);result.put("message",message);result.put("workspaceId",run.workspace);result.put("boardIds",run.boardIds);
-        if(status.equals("COMPLETE")&&!run.boardIds.isEmpty()){String last=run.boardIds.getLast();result.put("latestContext",Map.of("route","/outfits/workspace","workspaceId",run.workspace,"boardId",last,"contentVersion",run.versions.getOrDefault(last,0),"scene",run.scenes.get(last),"selectedIds",List.of()));}
+        if(status.equals("COMPLETE")&&!run.boardIds.isEmpty()){String last=run.boardIds.getLast();var latest=new LinkedHashMap<String,Object>();latest.put("route","/outfits/workspace");latest.put("workspaceId",run.workspace);latest.put("boardId",last);latest.put("contentVersion",run.versions.getOrDefault(last,0));latest.put("scene",run.scenes.get(last));latest.put("selectedIds",List.of());
+            String original=source.path("sourceOutfitId").asText(source.path("outfitId").asText(""));if(!original.isBlank())latest.put("sourceOutfitId",original);result.put("latestContext",latest);}
         return result;
     }
 
