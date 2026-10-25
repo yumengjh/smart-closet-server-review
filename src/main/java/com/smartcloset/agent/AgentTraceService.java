@@ -81,8 +81,11 @@ public class AgentTraceService {
         return db.query("SELECT detail_json FROM agent_trace_event WHERE request_id=? AND seq=?",(r,n)->json.readTree(r.getString(1)),request,seq).stream().findFirst().orElseThrow(AgentRepository::notFound);
     }
     public void linkBoard(String session,String board,String request) {
-        if(!board.isBlank())db.update("MERGE INTO agent_trace_board(session_id,board_id,request_id) KEY(session_id,board_id,request_id) VALUES(?,?,?)",session,board,request);
+        // Board traces are keyed by UUID (boardEvent rejects anything else); migrated drafts such as "legacy:<uuid>" are simply not traced.
+        if(!isUuid(board))return;
+        db.update("MERGE INTO agent_trace_board(session_id,board_id,request_id) KEY(session_id,board_id,request_id) VALUES(?,?,?)",session,board,request);
     }
+    private static boolean isUuid(String value){try{return value!=null&&UUID.fromString(value).toString().equalsIgnoreCase(value);}catch(IllegalArgumentException e){return false;}}
     public Object boardEvent(String owner,String session,JsonNode input) {
         repo.session(owner,session);
         if(input==null||!input.isObject()||json.writeValueAsBytes(input).length>200000)throw AgentRepository.invalid("画板追踪数据无效或过大。");

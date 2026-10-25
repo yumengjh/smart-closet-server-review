@@ -29,7 +29,7 @@ public class AgentCanvasRuns {
         volatile String failureMessage;
         volatile Command pending;
         int sequence;
-        Run(String owner,String session,BiConsumer<String,Object> emit,long deadline) { this.owner=owner;this.session=session;this.workspace="agent:"+session;this.emit=emit;this.deadline=deadline; }
+        Run(String owner,String session,String workspace,BiConsumer<String,Object> emit,long deadline) { this.owner=owner;this.session=session;this.workspace=workspace;this.emit=emit;this.deadline=deadline; }
     }
     private static final class Command {
         final String id=UUID.randomUUID().toString(), board, kind, label;
@@ -38,6 +38,7 @@ public class AgentCanvasRuns {
         final CompletableFuture<Ack> result=new CompletableFuture<>();
         Command(String board,String kind,String label,int sequence,int expected){this.board=board;this.kind=kind;this.label=label;this.sequence=sequence;this.expected=expected;}
     }
+    private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(AgentCanvasRuns.class);
     private final ConcurrentHashMap<String,Run> runs=new ConcurrentHashMap<>();
     @org.springframework.beans.factory.annotation.Autowired private com.smartcloset.garment.GarmentRepository garmentRepository;
     private final OutfitRepository outfits;
@@ -47,7 +48,8 @@ public class AgentCanvasRuns {
     public AgentCanvasRuns(OutfitRepository outfits,ObjectMapper json,AgentProperties config,AgentTraceService traces){this.outfits=outfits;this.json=json;this.config=config;this.traces=traces;}
 
     public Object build(String owner,String session,JsonNode source,JsonNode args,boolean edit,BiConsumer<String,Object> emit) {
-        var run=new Run(owner,session,emit,System.currentTimeMillis()+config.timeoutSeconds()*1000L);run.edit=edit;
+        boolean editor=edit&&source.path("workspaceId").asText().startsWith("editor:");
+        var run=new Run(owner,session,editor?source.path("workspaceId").asText():"agent:"+session,emit,System.currentTimeMillis()+config.timeoutSeconds()*1000L);run.edit=edit;
         if(runs.values().stream().anyMatch(r->r.owner.equals(owner)&&r.workspace.equals(run.workspace)&&!r.cancelled))throw AgentRepository.busy();
         for(var item:garmentRepository.projection(owner))if(item.status().equals("ACTIVE"))run.garmentVersions.put(item.id().toString(),item.revision());
         runs.put(run.id,run);
@@ -91,14 +93,14 @@ public class AgentCanvasRuns {
                 command(run,board,"layout","正在对齐上下装并整理叠穿比例",Map.of());
                 command(run,board,"finish","「"+candidate.path("name").asText()+"」已搭好",Map.of());
             }
-            command(run,"","complete","临时搭台已完成",Map.of());status="COMPLETE";message="搭配已经实际放上临时搭台，尚未保存到搭配库。";
-        } catch(Exception e) { if(run.failureMessage!=null)message=run.failureMessage+" 已完成的内容保留为草稿。";else if(run.cancelled)message="操作已停止，已完成的内容保留为草稿。"; }
+            command(run,"","complete","临时搭台已完成",Map.of());status="COMPLETE";message=editor?"当前编辑页已调整，仍需你保存。":"搭配已经实际放上临时搭台，尚未保存到搭配库。";
+        } catch(Exception e) { LOG.warn("canvas run {} failed: {} {}",run.id,e.getClass().getSimpleName(),e.getMessage(),e); if(run.failureMessage!=null)message=run.failureMessage+" 已完成的内容保留为草稿。";else if(run.cancelled)message="操作已停止，已完成的内容保留为草稿。"; }
         finally {
             run.cancelled=true;runs.remove(run.id);
             run.emit.accept("workspace_result",Map.of("runId",run.id,"workspaceId",run.workspace,"sessionId",session,"boardIds",List.copyOf(run.boardIds),"status",status,"message",message));
         }
         var result=new LinkedHashMap<String,Object>();result.put("status",status);result.put("message",message);result.put("workspaceId",run.workspace);result.put("boardIds",run.boardIds);
-        if(status.equals("COMPLETE")&&!run.boardIds.isEmpty()){String last=run.boardIds.getLast();var latest=new LinkedHashMap<String,Object>();latest.put("route","/outfits/workspace");latest.put("workspaceId",run.workspace);latest.put("boardId",last);latest.put("contentVersion",run.versions.getOrDefault(last,0));latest.put("scene",run.scenes.get(last));latest.put("selectedIds",List.of());
+        if(status.equals("COMPLETE")&&!run.boardIds.isEmpty()){String last=run.boardIds.getLast();var latest=new LinkedHashMap<String,Object>();latest.put("route",editor?source.path("route").asText():"/outfits/workspace");latest.put("workspaceId",run.workspace);latest.put("boardId",last);latest.put("contentVersion",run.versions.getOrDefault(last,0));latest.put("scene",run.scenes.get(last));latest.put("selectedIds",List.of());if(editor){latest.put("outfitId",source.path("outfitId").asText());latest.put("name",source.path("name").asText());if(source.has("revision"))latest.put("revision",source.path("revision"));}
             String original=source.path("sourceOutfitId").asText(source.path("outfitId").asText(""));if(!original.isBlank())latest.put("sourceOutfitId",original);result.put("latestContext",latest);}
         return result;
     }
@@ -162,7 +164,7 @@ public class AgentCanvasRuns {
                             if(command.kind.equals("replace")&&entry.getKey().equals(target)) {
                                 if(!after.path("garmentId").asText().equals(command.payload.path("garmentId").asText())||"PERSON_PART".equals(after.path("kind").asText()))throw AgentRepository.invalid("替换衣物与授权不符。");
                             } else for(String key:List.of("garmentId","kind","assetId","personPartId","cropX","cropY","cropWidth","cropHeight")) {
-                                if(!before.path(key).equals(after.path(key)))throw AgentRepository.invalid("操作不能更换无关贴图或裁剪。");
+                                if(!sameValue(before.path(key),after.path(key)))throw AgentRepository.invalid("操作不能更换无关贴图或裁剪。");
                             }
                         }
                         if(command.kind.equals("add"))for(var entry:actualElements.entrySet())if(!expectedElements.containsKey(entry.getKey())) {
@@ -179,6 +181,8 @@ public class AgentCanvasRuns {
     }
     public void cancel(String owner,String id){Run run=owned(owner,id);run.cancelled=true;Command command=run.pending;if(command!=null)command.result.completeExceptionally(new CancellationException());}
     private Run owned(String owner,String id){var run=runs.get(id);if(run==null||!run.owner.equals(owner)||run.cancelled||System.currentTimeMillis()>run.deadline)throw new ProcessingException(HttpStatus.CONFLICT,"AGENT_CANVAS_STOPPED","搭台操作已停止或授权失效。");return run;}
+    /** Browsers serialise 0.0 as 0: numbers compare by value, so a recommendation scene (doubles) matches its receipt (integers). */
+    static boolean sameValue(JsonNode a,JsonNode b){return a.isNumber()&&b.isNumber()?Double.compare(a.asDouble(),b.asDouble())==0:a.equals(b);}
     private Set<String> garmentIds(JsonNode scene){var ids=new HashSet<String>();for(var item:scene.path("elements"))if(!"PERSON_PART".equals(item.path("kind").asText()))ids.add(item.path("garmentId").asText());return ids;}
     private String safeMessage(String text){return text==null?"操作未完成。":text.substring(0,Math.min(300,text.length()));}
 }
