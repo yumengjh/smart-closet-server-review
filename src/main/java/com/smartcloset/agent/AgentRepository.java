@@ -84,27 +84,41 @@ public class AgentRepository {
     public void begin(String owner,String id,String requestId,String text) {
         begin(owner,id,requestId,text,text);
     }
-    public void begin(String owner,String id,String requestId,String text,String modelContent) {
+    public void begin(String owner,String id,String requestId,String text,String modelContent) { begin(owner,id,requestId,text,modelContent,true); }
+    /**
+     * Starts a turn. Issue #120: a turn that calls no model (a click on a pending choice card) passes {@code charge=false}: it is not
+     * counted and is allowed even when the day's quota is used up.
+     * @return the quota day that was charged, or {@code null} when nothing was charged
+     */
+    public LocalDate begin(String owner,String id,String requestId,String text,String modelContent,boolean charge) {
         final String content=clean(text,4000);
         String model=clean(modelContent,4000);
         String events=json.writeValueAsString(content.equals(model)?List.of():List.of(Map.of("event","model_input","data",Map.of("content",model))));
         try { UUID.fromString(requestId); } catch(Exception e){throw invalid("请求 ID 无效。");}
-        tx.executeWithoutResult(t->{
+        return tx.execute(t->{
             db.queryForObject("SELECT username FROM closet_user WHERE username=? FOR UPDATE",String.class,owner);
             assertIdle(owner,id);
             if(db.queryForObject("SELECT COUNT(*) FROM agent_message WHERE id=?",Integer.class,requestId)>0)
                 throw new ProcessingException(HttpStatus.CONFLICT,"AGENT_ALREADY_SUBMITTED","这条消息已经提交，请查看会话结果，不要重复扣费。");
             LocalDate day=LocalDate.now(ZoneId.of("Asia/Shanghai"));
-            var used=db.query("SELECT used FROM agent_daily_quota WHERE owner_username=? AND quota_date=?",(r,n)->r.getInt(1),owner,java.sql.Date.valueOf(day));
-            if(!used.isEmpty() && used.getFirst()>=quotas.agentDailyLimit(owner)) throw new ProcessingException(HttpStatus.TOO_MANY_REQUESTS,"AGENT_QUOTA_EXCEEDED","今天的助手消息额度已用完，明天再来。");
-            if(used.isEmpty()) db.update("INSERT INTO agent_daily_quota VALUES(?,?,1)",owner,java.sql.Date.valueOf(day));
-            else db.update("UPDATE agent_daily_quota SET used=used+1 WHERE owner_username=? AND quota_date=?",owner,java.sql.Date.valueOf(day));
+            if(charge) {
+                var used=db.query("SELECT used FROM agent_daily_quota WHERE owner_username=? AND quota_date=?",(r,n)->r.getInt(1),owner,java.sql.Date.valueOf(day));
+                if(!used.isEmpty() && used.getFirst()>=quotas.agentDailyLimit(owner)) throw new ProcessingException(HttpStatus.TOO_MANY_REQUESTS,"AGENT_QUOTA_EXCEEDED","今天的助手消息额度已用完，明天再来。");
+                if(used.isEmpty()) db.update("INSERT INTO agent_daily_quota VALUES(?,?,1)",owner,java.sql.Date.valueOf(day));
+                else db.update("UPDATE agent_daily_quota SET used=used+1 WHERE owner_username=? AND quota_date=?",owner,java.sql.Date.valueOf(day));
+            }
             long now=System.currentTimeMillis();
             db.update("INSERT INTO agent_message(id,session_id,role,content,status,events_json,created_at) VALUES(?,?,?,?,'COMPLETE',?,?)",requestId,id,"user",content,events,now);
             db.update("INSERT INTO agent_message(id,session_id,role,content,status,events_json,created_at,request_id) VALUES(?,?,'assistant','','RUNNING','[]',?,?)",UUID.randomUUID().toString(),id,now+1,requestId);
             db.update("UPDATE agent_message SET context_epoch=(SELECT context_epoch FROM agent_session WHERE id=?) WHERE session_id=? AND (id=? OR request_id=?)",id,id,requestId,requestId);
             db.update("UPDATE agent_session SET active_run=?,active_at=?,updated_at=?,title=CASE WHEN title='新对话' THEN ? ELSE title END WHERE id=? AND owner_username=?",requestId,now,now,content.substring(0,Math.min(30,content.length())),id,owner);
+            return charge?day:null;
         });
+    }
+    /** Gives one charge back (Issue #120): the turn failed or was stopped, so it must not eat the day's quota. */
+    public void refund(String owner,LocalDate day) {
+        if(day==null)return;
+        db.update("UPDATE agent_daily_quota SET used=used-1 WHERE owner_username=? AND quota_date=? AND used>0",owner,java.sql.Date.valueOf(day));
     }
     public void finish(String owner,String id,String requestId,String text,String status,List<Map<String,Object>> events) {
         tx.executeWithoutResult(t->{

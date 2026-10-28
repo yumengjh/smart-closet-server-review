@@ -39,9 +39,9 @@ public class AgentController {
     @PutMapping("/preferences") public Object preference(@RequestBody PreferenceEdit edit){String owner=ClosetIdentity.username();if(edit.avatarMode()!=null&&!Set.of("static","basic","personal").contains(edit.avatarMode()))throw AgentRepository.invalid("助手动效模式无效。");if(edit.model()!=null)repo.preference(owner,edit.model());if(edit.avatarMode()!=null)repo.avatarMode(owner,edit.avatarMode());return preference();}
     @GetMapping("/sessions") public Object sessions(){return repo.sessions(ClosetIdentity.username());}
     @PostMapping("/sessions") public Object create(){return repo.create(ClosetIdentity.username());}
-    @DeleteMapping("/sessions") public ResponseEntity<Void> clear(){repo.clear(ClosetIdentity.username());return ResponseEntity.noContent().build();}
+    @DeleteMapping("/sessions") public ResponseEntity<Void> clear(){String owner=ClosetIdentity.username();repo.clear(owner);service.forgetOwner(owner);return ResponseEntity.noContent().build();}
     @PutMapping("/sessions/{id}") public Object update(@PathVariable String id,@RequestBody SessionEdit edit){return repo.update(ClosetIdentity.username(),id,edit.title(),edit.model());}
-    @DeleteMapping("/sessions/{id}") public ResponseEntity<Void> delete(@PathVariable String id){repo.delete(ClosetIdentity.username(),id);return ResponseEntity.noContent().build();}
+    @DeleteMapping("/sessions/{id}") public ResponseEntity<Void> delete(@PathVariable String id){String owner=ClosetIdentity.username();repo.delete(owner,id);service.forgetSession(owner,id);return ResponseEntity.noContent().build();}
     @GetMapping("/sessions/{id}/messages") public Object messages(@PathVariable String id){return repo.messages(ClosetIdentity.username(),id);}
     @PostMapping(value="/sessions/{id}/messages",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
     public ResponseEntity<StreamingResponseBody> stream(@PathVariable String id,@RequestBody AgentService.Request request,jakarta.servlet.http.HttpServletResponse response) throws IOException {
