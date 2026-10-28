@@ -21,8 +21,9 @@ public class AccountController {
     private final ClosetAccountService accounts;
     private final ClosetSessionRevoker sessions;
     private final AccountEvents events;
-    public AccountController(ClosetAccountService accounts, ClosetSessionRevoker sessions, AccountEvents events) {
-        this.accounts = accounts; this.sessions = sessions; this.events = events;
+    private final LoginThrottle throttle;
+    public AccountController(ClosetAccountService accounts, ClosetSessionRevoker sessions, AccountEvents events, LoginThrottle throttle) {
+        this.accounts = accounts; this.sessions = sessions; this.events = events; this.throttle = throttle;
     }
 
     @GetMapping("/profile") public ProfileView profile() { return view(ClosetIdentity.username()); }
@@ -51,8 +52,11 @@ public class AccountController {
 
     @PostMapping("/deactivate") public ResponseEntity<Void> deactivate(@RequestBody Deactivation body, HttpServletRequest request, HttpServletResponse response) {
         String name = ClosetIdentity.username();
+        long wait = throttle.reserveLogin(name, request.getRemoteAddr());
+        if (wait > 0) throw new ProcessingException(HttpStatus.TOO_MANY_REQUESTS, "LOGIN_THROTTLED", "密码验证次数过多，请稍后再试。");
         if (accounts.mustChange(name) || !accounts.matches(name, body.currentPassword()))
             throw new ProcessingException(HttpStatus.BAD_REQUEST, "INVALID_PASSWORD", "当前密码不正确。");
+        throttle.loginSucceeded(name, request.getRemoteAddr());
         try { accounts.deactivate(name); }
         catch (ClosetAccountService.LastAdminException e) { throw new ProcessingException(HttpStatus.CONFLICT, "LAST_ADMIN_PROTECTED", "你是最后一个启用的管理员，不能注销账号。"); }
         events.record(name, name, "DEACTIVATED", null);

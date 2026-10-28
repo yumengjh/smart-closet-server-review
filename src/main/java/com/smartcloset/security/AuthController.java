@@ -45,15 +45,14 @@ public class AuthController {
     /** Every authentication failure (unknown, wrong password, disabled, locked) answers the same 401 so accounts cannot be probed. */
     @PostMapping("/login") public ResponseEntity<?> login(@RequestBody Credentials credentials, HttpServletRequest request, HttpServletResponse response) {
         String address = request.getRemoteAddr();
-        long wait = throttle.loginRetryAfter(credentials.username(), address);
+        long wait = throttle.reserveLogin(credentials.username(), address);
         if (wait > 0) return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header("Retry-After", Long.toString(wait))
                 .body(Map.of("code", "LOGIN_THROTTLED", "message", "登录失败次数过多，请 " + Math.max(1, (wait + 59) / 60) + " 分钟后再试。"));
         try {
             var auth = authentication.authenticate(UsernamePasswordAuthenticationToken.unauthenticated(credentials.username(), credentials.password()));
-            throttle.loginSucceeded(auth.getName());
+            throttle.loginSucceeded(auth.getName(), address);
             return ResponseEntity.ok(signIn(auth, request, response));
         } catch (AuthenticationException e) {
-            throttle.loginFailed(credentials.username(), address);
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("code", "BAD_CREDENTIALS", "message", "账号或密码不正确。"));
         }
     }
@@ -104,7 +103,9 @@ public class AuthController {
         return ResponseEntity.ok().header("Cache-Control", "no-store").body(portableLinks.list(ClosetIdentity.username()));
     }
 
-    @PostMapping("/portable-links") public ResponseEntity<?> createPortableLink(@RequestBody PortableLinkRequest request) {
+    @PostMapping("/portable-links") public ResponseEntity<?> createPortableLink(@RequestBody PortableLinkRequest request, HttpServletRequest servletRequest) {
+        var rejected = verifyCurrentPassword(request.currentPassword(), servletRequest);
+        if (rejected != null) return rejected;
         try { return ResponseEntity.ok().header("Cache-Control", "no-store").body(portableLinks.create(ClosetIdentity.username(), request.currentPassword())); }
         catch (IllegalArgumentException | IllegalStateException e) { return ResponseEntity.badRequest().header("Cache-Control", "no-store").body(Map.of("message", e.getMessage())); }
     }
@@ -123,6 +124,8 @@ public class AuthController {
 
     @PostMapping("/password") public ResponseEntity<?> password(@RequestBody PasswordChange request, HttpServletRequest servletRequest,
             HttpServletResponse response) {
+        var rejected = verifyCurrentPassword(request.currentPassword(), servletRequest);
+        if (rejected != null) return rejected;
         try {
             String name = ClosetIdentity.username(); accounts.changePassword(name, request.currentPassword(), request.newPassword());
             int revoked = Boolean.FALSE.equals(request.signOutOthers()) ? 0
@@ -130,6 +133,15 @@ public class AuthController {
             events.record(name, name, "PASSWORD_CHANGED", "revokedSessions=" + revoked);
             return ResponseEntity.noContent().build();
         } catch (IllegalArgumentException e) { return ResponseEntity.badRequest().body(Map.of("message", e.getMessage())); }
+    }
+
+    private ResponseEntity<?> verifyCurrentPassword(String password, HttpServletRequest request) {
+        String name = ClosetIdentity.username();
+        long wait = throttle.reserveLogin(name, request.getRemoteAddr());
+        if (wait > 0) return ResponseEntity.status(429).header("Retry-After", Long.toString(wait)).body(Map.of("message", "密码验证次数过多，请稍后再试。"));
+        if (!accounts.matches(name, password)) return ResponseEntity.badRequest().body(Map.of("message", "当前密码不正确。"));
+        throttle.loginSucceeded(name, request.getRemoteAddr());
+        return null;
     }
 
     @PostMapping("/logout") public ResponseEntity<Void> logout(HttpServletRequest request, HttpServletResponse response) {

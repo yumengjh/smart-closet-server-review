@@ -33,8 +33,11 @@ public class ProcessingController {
  @PostMapping("/api/processing/tasks/{id}/cancel") public Object cancel(@PathVariable String id){own(id);executor.cancel(id);return own(id);}
  @PostMapping("/api/processing/tasks/{id}/retry") public Object retry(@PathVariable String id){var task=own(id);if((!task.pool().equals("CPU")&&!quick.canReconcileResult(task))||!Set.of("FAILED","UNKNOWN").contains(task.status()))throw ProcessingException.invalid("仅支持安全的本地阶段恢复；云端请从衣物详情明确发起新任务。");executor.retry(id);return own(id);}
  @PostMapping("/api/processing/tasks/{id}/resume") public Object resume(@PathVariable String id){var task=own(id);if(!task.status().equals("WAITING_QUOTA"))throw ProcessingException.invalid("仅等待额度的任务可以立即重试。");var image=quotas.snapshot(task.owner()).image();if(image.used()>=image.limit())throw ProcessingException.invalid("今日额度仍不足（已用 "+image.used()+"/"+image.limit()+"），请先重置或调整额度。");store.resume(id);return own(id);}
+ @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
  @GetMapping("/api/admin/processing") public Object admin(@RequestParam(defaultValue="1") int page){return Map.of("resources",executor.view(),"items",store.list(null,page,100));}
  public record ConfigEdit(ProcessingStore.Config limits,long revision){}
+ @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
  @PutMapping("/api/admin/processing/config") public Object config(@RequestBody ConfigEdit request){return store.setConfig(request.limits(),request.revision(),ClosetIdentity.username());}
+ @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
  @PostMapping("/api/admin/processing/tasks/{id}/cancel") public Object adminCancel(@PathVariable String id){executor.cancel(id);return store.get(id);}
 }

@@ -25,8 +25,23 @@ public class LoginThrottle {
         return Math.max(retryAfter(userKey(username), properties.loginMaxFailures(), LOGIN_WINDOW_MS),
                 retryAfter("login-addr:" + address, properties.loginMaxFailuresPerAddress(), LOGIN_WINDOW_MS));
     }
+    /**
+     * Atomically checks the limits and, when allowed, books this attempt as a failure before the password is verified,
+     * so concurrent requests cannot all pass the check. A verified password settles the booking via {@link #loginSucceeded(String, String)}.
+     */
+    public synchronized long reserveLogin(String username, String address) {
+        long wait = loginRetryAfter(username, address);
+        if (wait == 0) loginFailed(username, address);
+        return wait;
+    }
     public void loginFailed(String username, String address) { add(userKey(username)); add("login-addr:" + address); }
     public void loginSucceeded(String username) { hits.remove(userKey(username)); }
+    /** Settles a reservation after a verified password: forgets the username's failures and gives back this attempt's address slot. */
+    public synchronized void loginSucceeded(String username, String address) {
+        loginSucceeded(username);
+        var queue = hits.get("login-addr:" + address);
+        if (queue != null) synchronized (queue) { queue.pollLast(); }
+    }
 
     public record UserLock(boolean locked, int recentFailures, long retryAfterSeconds) {}
     /** Failed logins of one username in the current window; address limits are not per user and are not shown. */

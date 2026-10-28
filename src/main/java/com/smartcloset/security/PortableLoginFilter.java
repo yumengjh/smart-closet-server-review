@@ -14,7 +14,9 @@ final class PortableLoginFilter extends OncePerRequestFilter {
     PortableLoginFilter(PortableLoginService links) { this.links = links; }
 
     @Override protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain) throws ServletException, IOException {
-        String path = request.getRequestURI();
+        String path;
+        try { path = org.springframework.web.util.UriUtils.decode(request.getRequestURI().substring(request.getContextPath().length()), java.nio.charset.StandardCharsets.UTF_8); }
+        catch (IllegalArgumentException e) { deny(response, 400, "请求路径无效。"); return; }
         if (path.startsWith("/api/auth/portable") && !request.isSecure() && !(loopback(request.getRemoteAddr()) && loopbackHost(request.getServerName()))) {
             deny(response, 400, "便携登录需要 HTTPS 连接。"); return;
         }

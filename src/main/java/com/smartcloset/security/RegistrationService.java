@@ -79,7 +79,6 @@ public class RegistrationService {
             throw new ProcessingException(HttpStatus.BAD_REQUEST, "INVITE_REQUIRED", "注册需要邀请码。");
         try { ClosetAccountService.normalizeDisplayName(displayName); }
         catch (IllegalArgumentException e) { throw invalid(e.getMessage()); }
-        if (accounts.taken(username)) throw taken();
         String inviteId = null;
         if (hasCode) {
             String hash = hash(normalize(inviteCode));
@@ -89,6 +88,7 @@ public class RegistrationService {
             if (consumed != 1) throw new ProcessingException(HttpStatus.BAD_REQUEST, "INVITE_INVALID", "邀请码无效、已用完或已过期。");
             inviteId = jdbc.queryForObject("SELECT id FROM registration_invite WHERE code_hash=?", String.class, hash);
         }
+        if (accounts.taken(username)) throw taken();
         String via = inviteId != null ? "INVITE" : "OPEN";
         try { accounts.create(username, password, "USER", displayName, via, inviteId, false); }
         catch (ClosetAccountService.UsernameTakenException e) { throw taken(); }

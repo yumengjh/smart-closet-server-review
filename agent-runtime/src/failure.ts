@@ -4,6 +4,7 @@ export const failureMessages = {
   MODEL_LIMIT: '本轮模型调用已达到上限。',
   TRACE_FAILED: '决策追踪未能保存。',
   PERMIT_FAILED: '模型资源许可未能确认。',
+  GLOBAL_MODEL_BUDGET_EXCEEDED: '全站今日模型调用额度已用完，请明天再试。',
   EMPTY_MODEL_OUTPUT: '模型没有返回回复。',
   TIMEOUT: '模型或工具请求超时或已取消。',
   SCHEMA_ERROR: '工具参数未通过校验。',
