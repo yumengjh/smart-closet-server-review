@@ -28,6 +28,8 @@ public class WorkflowRepository {
     private final com.smartcloset.garment.GarmentRepository garments;
     private final JdbcTemplate jdbc;
     private final com.smartcloset.security.QuotaPolicy quotas;
+    @org.springframework.beans.factory.annotation.Value("${workflow.max-queued:30}") private int admissionMaxQueued = 30;
+    @org.springframework.beans.factory.annotation.Value("${workflow.max-active-per-user:10}") private int admissionMaxUser = 10;
 
     public WorkflowRepository(JobMapper jobs, StepMapper steps, AttemptMapper attempts, AssetMapper assets,
             ObjectMapper json, PlatformTransactionManager manager, Flyway workflowMigrations,
@@ -97,6 +99,21 @@ public class WorkflowRepository {
     }
 
     public synchronized long queuedCount() { return jobs.selectCount(new QueryWrapper<JobRow>().eq("status", "QUEUED")); }
+
+    public synchronized long activeCount(String owner) {
+        return jobs.selectCount(new QueryWrapper<JobRow>().eq("owner_username", owner).in("status", "QUEUED", "RUNNING", "CANCEL_REQUESTED"));
+    }
+
+    public synchronized void checkAdmission(String owner) {
+        long batchQueued = jdbc.queryForObject("SELECT COUNT(DISTINCT batch_id) FROM batch_call WHERE status='QUEUED'", Long.class);
+        if (admissionMaxQueued > 0 && queuedCount() + batchQueued >= admissionMaxQueued)
+            throw new ProcessingException(HttpStatus.TOO_MANY_REQUESTS, "WORKFLOW_QUEUE_FULL", "等待队列已满，请稍后再提交。");
+        if (owner != null && admissionMaxUser > 0) {
+            long batches = jdbc.queryForObject("SELECT COUNT(DISTINCT c.batch_id) FROM batch_call c JOIN clothing_batch b ON b.id=c.batch_id WHERE b.owner_username=? AND c.status IN ('QUEUED','RUNNING')", Long.class, owner);
+            if (activeCount(owner) + batches >= admissionMaxUser)
+                throw new ProcessingException(HttpStatus.TOO_MANY_REQUESTS, "WORKFLOW_USER_LIMIT", "你的待处理任务已达上限，请等待完成后再提交。");
+        }
+    }
 
     public synchronized UUID claimNext() {
         var result = jobs.selectPage(new Page<JobRow>(1, 1, false),
