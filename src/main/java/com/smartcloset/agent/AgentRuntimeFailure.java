@@ -20,6 +20,7 @@ final class AgentRuntimeFailure extends IOException {
         Map.entry("RUNTIME_ERROR","模型或工具请求未完成。"));
     final String errorType;
     private AgentRuntimeFailure(String type) { super(MESSAGES.get(type));errorType=type; }
+    static AgentRuntimeFailure of(String type) { return new AgentRuntimeFailure(MESSAGES.containsKey(type)?type:"RUNTIME_ERROR"); }
     static AgentRuntimeFailure from(JsonNode data) {
         String type=data.path("errorType").asText("RUNTIME_ERROR");
         return new AgentRuntimeFailure(MESSAGES.containsKey(type)?type:"RUNTIME_ERROR");
