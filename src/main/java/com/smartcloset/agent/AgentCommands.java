@@ -21,9 +21,11 @@ public class AgentCommands {
     public AgentCommands(JdbcTemplate db,ObjectMapper json,GarmentRepository garments,PlatformTransactionManager manager){this.db=db;this.json=json;this.garments=garments;tx=new TransactionTemplate(manager);}
     private GarmentRepository.View own(String owner,UUID id){if(db.queryForObject("SELECT COUNT(*) FROM garment WHERE id=? AND owner_username=?",Integer.class,id.toString(),owner)!=1)throw AgentRepository.notFound();return garments.get(id);}
     public Command get(String owner,String id){return db.query("SELECT * FROM agent_command WHERE id=? AND owner_username=?",(r,n)->new Command(id,r.getString("kind"),json.readTree(r.getString("parameters_json")),r.getString("status"),r.getBoolean("requires_confirmation"),r.getLong("expires_at"),r.getString("result_json")==null?json.nullNode():json.readTree(r.getString("result_json")),r.getString("status").equals("SUCCEEDED")&&r.getObject("after_revision")!=null,r.getString("kind").equals("MEMORY_PATCH")&&r.getString("status").equals("SUCCEEDED")),id,owner).stream().findFirst().orElseThrow(AgentRepository::notFound);}
-    public Command prepare(String owner,Prepare request,String userText) {
+    public Command prepare(String owner,Prepare request,String userText) { return prepare(owner,request,userText,false); }
+    /** @param untrustedRead this turn already read user-controlled data (garment names, evidence, help); memory then needs a click. */
+    public Command prepare(String owner,Prepare request,String userText,boolean untrustedRead) {
         if(request==null||request.parameters()==null||!request.parameters().isObject()||request.idempotencyKey()==null||request.idempotencyKey().length()>100)throw AgentRepository.invalid("操作参数不完整。");
-        if(request.kind().equals("MEMORY_PATCH"))return prepareMemory(owner,request,userText);
+        if(request.kind().equals("MEMORY_PATCH"))return prepareMemory(owner,request,userText,untrustedRead);
         if(request.targetId()==null)throw AgentRepository.invalid("请选择目标衣物。");
         if(!Set.of("GARMENT_BASIC","GARMENT_METADATA","GARMENT_TRASH","GARMENT_RESTORE").contains(request.kind()))throw AgentRepository.invalid("此操作尚未开放。");
         return tx.execute(t -> {
@@ -100,13 +102,20 @@ public class AgentCommands {
             db.update("UPDATE agent_command SET status='UNDONE',result_json=? WHERE id=?",json.writeValueAsString(Map.of("targetId",target,"revision",own(owner,target).revision(),"canUndo",false)),id);return get(owner,id);
         });
     }
-    private Command prepareMemory(String owner,Prepare request,String userText){return tx.execute(t -> {
+    private Command prepareMemory(String owner,Prepare request,String userText,boolean untrustedRead){return tx.execute(t -> {
         db.queryForObject("SELECT username FROM closet_user WHERE username=? FOR UPDATE",String.class,owner);
         var previous=db.query("SELECT id FROM agent_command WHERE owner_username=? AND idempotency_key=?",(r,n)->r.getString(1),owner,request.idempotencyKey());if(!previous.isEmpty())return get(owner,previous.getFirst());
         var p=(tools.jackson.databind.node.ObjectNode)request.parameters().deepCopy();String evidence=p.path("evidence").asText();if(evidence.length()<2||!userText.contains(evidence))throw AgentRepository.invalid("记忆维护需依据本条用户表达，不能从图片或旧助手话语推断。");
         String kind=p.path("documentKind").asText();if(kind.equals("GENERAL")&&p.path("newContent").asText().matches("(?s).*(身高|体重|体型|身材|围度|胸围|腰围|臀围|病史|病情|手机号|身份证|地址).*"))throw AgentRepository.invalid("这段内容可能敏感，请准备敏感文档确认卡，不可自动写入通用记忆。");var doc=documents.get(owner,kind);if(doc.revision()!=request.revision())throw conflict();p.put("revision",doc.revision());p.put("targetLabel",kind.equals("GENERAL")?"通用长期记忆":"敏感长期记忆");String result=patched(doc.content(),p);
         if(result.length()>20000)throw AgentRepository.invalid("记忆文档最多 20000 字。");
-        boolean confirmation=kind.equals("SENSITIVE")||p.path("operation").asText().equals("REPLACE_ALL")||p.path("oldContent").asText().length()>1000||(!doc.content().isBlank()&&p.path("oldContent").asText().length()>doc.content().length()/4);
+        // Issue #114: what is written must come from the user's own words; instructions and links never become memory.
+        String operation=p.path("operation").asText(),written=p.path("newContent").asText(""),removed=p.path("oldContent").asText("");
+        String added=operation.equals("REPLACE_ALL")?Arrays.stream(written.split("\\n\\s*\\n")).filter(part->!doc.content().contains(part.strip())).reduce("",(a,b)->a+"\n"+b):written;
+        if(AgentInjectionGuard.instructionLike(added))throw AgentRepository.invalid("这段内容像是指令或包含链接，不能写入长期记忆。");
+        if(Set.of("APPEND","REPLACE").contains(operation)&&(!AgentInjectionGuard.grounded(written,userText)||!AgentInjectionGuard.related(evidence,written+removed)))
+            throw AgentRepository.invalid("记忆内容必须来自用户本条消息的原话，依据要与写入内容对应。");
+        boolean unmentioned=Set.of("REMOVE","REPLACE").contains(operation)&&!AgentInjectionGuard.grounded(removed,userText);
+        boolean confirmation=untrustedRead||unmentioned||kind.equals("SENSITIVE")||operation.equals("REPLACE_ALL")||removed.length()>1000||(!doc.content().isBlank()&&removed.length()>doc.content().length()/4);
         String id=UUID.randomUUID().toString();long now=System.currentTimeMillis();db.update("INSERT INTO agent_command(id,owner_username,kind,parameters_json,before_json,expected_revision,status,requires_confirmation,idempotency_key,created_at,expires_at) VALUES(?,?,'MEMORY_PATCH',?,?,?,'PREPARED',?,?,?,?)",id,owner,json.writeValueAsString(p),json.writeValueAsString(doc),doc.revision(),confirmation,request.idempotencyKey(),now,now+600000);return confirmation?get(owner,id):execute(owner,id);
     });}
     private String patched(String before,JsonNode p){String replacement=p.path("newContent").asText("");String old=p.path("oldContent").asText("");return switch(p.path("operation").asText()){
