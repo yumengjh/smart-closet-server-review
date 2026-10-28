@@ -35,10 +35,25 @@ public class AgentRepository {
         return db.query("SELECT * FROM agent_session WHERE id=? AND owner_username=?",
             (r,n)->new Session(r.getString("id"),r.getString("title"),r.getString("model"),r.getLong("created_at"),r.getLong("updated_at")),id,owner).stream().findFirst().orElseThrow(AgentRepository::notFound);
     }
+    /** Issue #125: an account keeps a bounded number of conversations and a bounded number of messages in each; the oldest idle ones go first. */
+    @org.springframework.beans.factory.annotation.Value("${closet.agent.max-sessions:200}") private int maxSessions=200;
+    @org.springframework.beans.factory.annotation.Value("${closet.agent.max-messages-per-session:600}") private int maxMessages=600;
     public Session create(String owner) {
         String id=UUID.randomUUID().toString(); long now=System.currentTimeMillis();
-        db.update("INSERT INTO agent_session(id,owner_username,title,created_at,updated_at) VALUES(?,?,?, ?,?)",id,owner,"新对话",now,now);
+        tx.executeWithoutResult(t->{
+            db.queryForObject("SELECT username FROM closet_user WHERE username=? FOR UPDATE",String.class,owner);
+            int excess=db.queryForObject("SELECT COUNT(*) FROM agent_session WHERE owner_username=?",Integer.class,owner)-(maxSessions-1);
+            if(excess>0)db.update("DELETE FROM agent_session WHERE id IN (SELECT id FROM agent_session WHERE owner_username=? AND active_run IS NULL ORDER BY updated_at ASC LIMIT ?)",owner,excess);
+            db.update("INSERT INTO agent_session(id,owner_username,title,created_at,updated_at) VALUES(?,?,?, ?,?)",id,owner,"新对话",now,now);
+        });
         return session(owner,id);
+    }
+    /** Drops a session's oldest messages once it passes the cap, keeping about five sixths of it; the running turn is never touched. */
+    private void trimSession(String id) {
+        int count=db.queryForObject("SELECT COUNT(*) FROM agent_message WHERE session_id=?",Integer.class,id);
+        if(count<=maxMessages)return;
+        int remove=count-maxMessages*5/6;
+        db.update("DELETE FROM agent_message WHERE id IN (SELECT id FROM agent_message WHERE session_id=? AND status<>'RUNNING' ORDER BY created_at ASC,id ASC LIMIT ?)",id,remove);
     }
     public Session update(String owner, String id, String title, String model) {
         session(owner,id); checkModel(model);
@@ -112,6 +127,7 @@ public class AgentRepository {
             db.update("INSERT INTO agent_message(id,session_id,role,content,status,events_json,created_at,request_id) VALUES(?,?,'assistant','','RUNNING','[]',?,?)",UUID.randomUUID().toString(),id,now+1,requestId);
             db.update("UPDATE agent_message SET context_epoch=(SELECT context_epoch FROM agent_session WHERE id=?) WHERE session_id=? AND (id=? OR request_id=?)",id,id,requestId,requestId);
             db.update("UPDATE agent_session SET active_run=?,active_at=?,updated_at=?,title=CASE WHEN title='新对话' THEN ? ELSE title END WHERE id=? AND owner_username=?",requestId,now,now,content.substring(0,Math.min(30,content.length())),id,owner);
+            trimSession(id);
             return charge?day:null;
         });
     }

@@ -32,9 +32,10 @@ public class AgentController {
     private final HelpService help;
     private final AgentCanvasRuns canvasRuns;
     private final AgentTraceService traces;
+    @org.springframework.beans.factory.annotation.Autowired private AgentTokenBudget tokenBudget;
     public AgentController(AgentRepository repo,AgentService service,HelpService help,AgentCanvasRuns canvasRuns,AgentTraceService traces){this.repo=repo;this.service=service;this.help=help;this.canvasRuns=canvasRuns;this.traces=traces;}
     @GetMapping("/models") public Object models(){return service.models();}
-    @GetMapping("/quota") public Object quota(){return repo.quota(ClosetIdentity.username());}
+    @GetMapping("/quota") public Object quota(){String owner=ClosetIdentity.username();var out=new java.util.LinkedHashMap<String,Object>(repo.quota(owner));out.putAll(tokenBudget.snapshot(owner));return out;}
     @GetMapping("/preferences") public Object preference(){String owner=ClosetIdentity.username();return Map.of("model",repo.preference(owner),"avatarMode",repo.avatarMode(owner));}
     @PutMapping("/preferences") public Object preference(@RequestBody PreferenceEdit edit){String owner=ClosetIdentity.username();if(edit.avatarMode()!=null&&!Set.of("static","basic","personal").contains(edit.avatarMode()))throw AgentRepository.invalid("助手动效模式无效。");if(edit.model()!=null)repo.preference(owner,edit.model());if(edit.avatarMode()!=null)repo.avatarMode(owner,edit.avatarMode());return preference();}
     @GetMapping("/sessions") public Object sessions(){return repo.sessions(ClosetIdentity.username());}
