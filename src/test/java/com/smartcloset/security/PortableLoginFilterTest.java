@@ -28,4 +28,17 @@ class PortableLoginFilterTest {
             assertEquals(200, response.getStatus()); assertSame(request, chain.getRequest());
         }
     }
+    @Test void encodedPasswordPathIsDeniedForPortableSession() throws Exception {
+        var links = mock(PortableLoginService.class);
+        var request = new MockHttpServletRequest("POST", "/api/auth/%70assword");
+        request.getSession().setAttribute(PortableLoginService.SESSION_LINK, "grant");
+        var auth = org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("alice", null, java.util.List.of());
+        org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(auth);
+        org.mockito.Mockito.when(links.validSession("grant", "alice")).thenReturn(true);
+        try {
+            var response = new MockHttpServletResponse();
+            new PortableLoginFilter(links).doFilter(request, response, new MockFilterChain());
+            assertEquals  (403, response.getStatus());
+        } finally { org.springframework.security.core.context.SecurityContextHolder.clearContext(); }
+    }
 }

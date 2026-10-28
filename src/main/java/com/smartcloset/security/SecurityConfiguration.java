@@ -30,6 +30,7 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 @Configuration
+@org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity
 @EnableConfigurationProperties({ClosetCorsProperties.class, AccountProperties.class})
 public class SecurityConfiguration {
     @Bean CorsConfigurationSource corsConfigurationSource(ClosetCorsProperties properties) {
@@ -61,10 +62,17 @@ public class SecurityConfiguration {
         var provider = new DaoAuthenticationProvider(name -> {
             if (PresetOwner.reserved(name)) throw new org.springframework.security.core.userdetails.UsernameNotFoundException("账号或密码不正确。");
             var rows = jdbc.query("SELECT username,password_hash,role,enabled FROM closet_user WHERE username=?",
-                    (r,n) -> User.withUsername(r.getString(1)).password(r.getString(2)).authorities("ROLE_" + r.getString(3)).disabled(r.getInt(4) == 0).build(), name);
+                    (r,n) -> User.withUsername(r.getString(1)).password(r.getString(2)).authorities("ROLE_" + r.getString(3)).build(), name);
             if (rows.isEmpty()) throw new org.springframework.security.core.userdetails.UsernameNotFoundException("账号或密码不正确。");
             return rows.getFirst();
-        });
+        }) {
+            @Override protected void additionalAuthenticationChecks(org.springframework.security.core.userdetails.UserDetails user,
+                    org.springframework.security.authentication.UsernamePasswordAuthenticationToken authentication) {
+                super.additionalAuthenticationChecks(user, authentication);
+                var enabled = jdbc.queryForObject("SELECT enabled FROM closet_user WHERE username=?", Integer.class, user.getUsername());
+                if (enabled == null || enabled == 0) throw new org.springframework.security.authentication.BadCredentialsException("账号或密码不正确。");
+            }
+        };
         provider.setPasswordEncoder(encoder);
         return provider;
     }
@@ -74,7 +82,17 @@ public class SecurityConfiguration {
 
     @Bean SecurityFilterChain closetSecurity(HttpSecurity http, ClosetAccountService accounts,
             SecurityContextRepository contexts, PortableLoginService portableLinks, tools.jackson.databind.ObjectMapper json,
-            CorsConfigurationSource corsConfigurationSource, CookieCsrfTokenRepository csrfTokenRepository) throws Exception {
+            CorsConfigurationSource corsConfigurationSource, CookieCsrfTokenRepository csrfTokenRepository,
+            @Value("${closet.account.session-absolute-lifetime:30d}") java.time.Duration absoluteLifetime) throws Exception {
+        org.springframework.security.authorization.AuthorizationManager<org.springframework.security.web.access.intercept.RequestAuthorizationContext> passwordSettled =
+                (authentication, context) -> {
+                    var current = authentication.get();
+                    return new org.springframework.security.authorization.AuthorizationDecision(signedIn(current) && !accounts.mustChange(current.getName()));
+                };
+        org.springframework.security.authorization.AuthorizationManager<org.springframework.security.web.access.intercept.RequestAuthorizationContext> adminReady =
+                org.springframework.security.authorization.AuthorizationManagers.allOf(
+                        org.springframework.security.authorization.AuthorityAuthorizationManager.<org.springframework.security.web.access.intercept.RequestAuthorizationContext>hasRole("ADMIN"),
+                        passwordSettled);
         http
             .cors(cors -> cors.configurationSource(corsConfigurationSource))
             .headers(headers -> headers.referrerPolicy(policy -> policy.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER)))
@@ -106,28 +124,24 @@ public class SecurityConfiguration {
                     .requestMatchers(HttpMethod.GET, "/api/auth/registration").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/auth/portable-login").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/health").permitAll()
-                    .requestMatchers("/workflow/**", "/studio/**").access((authentication, context) -> {
-                        var current = authentication.get();
-                        boolean allowed = signedIn(current) && !accounts.mustChange(current.getName())
-                                && current.getAuthorities().stream().anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
-                        return new org.springframework.security.authorization.AuthorizationDecision(allowed);
-                    })
-                    .requestMatchers("/api/**").access((authentication, context) -> {
-                        var current = authentication.get();
-                        if (!signedIn(current)) return new org.springframework.security.authorization.AuthorizationDecision(false);
-                        String uri = context.getRequest().getRequestURI();
-                        if (uri.startsWith("/api/auth/")) return new org.springframework.security.authorization.AuthorizationDecision(true);
-                        if (accounts.mustChange(current.getName())) return new org.springframework.security.authorization.AuthorizationDecision(false);
-                        var request = context.getRequest();
-                        String method = request.getMethod();
-                        boolean adminOnly = uri.startsWith("/api/admin/") || ("POST".equals(method) && ("/api/workflows".equals(uri) || "/api/recognitions".equals(uri)
-                                        || (uri.startsWith("/api/garments/") && uri.endsWith("/workflows"))))
-                                || uri.equals("/api/garments") || uri.startsWith("/api/segmentations/") || uri.equals("/api/segmentations")
-                                || uri.equals("/api/segmentation-methods");
-                        boolean isAdmin = current.getAuthorities().stream().anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
-                        return new org.springframework.security.authorization.AuthorizationDecision(!adminOnly || isAdmin);
-                    })
+                    .requestMatchers("/workflow/**", "/studio/**").access(adminReady)
+                    .requestMatchers("/api/auth/**").authenticated()
+                    // Role rules live on the matchers (decoded paths, same rules as MVC routing), never on raw URI strings.
+                    .requestMatchers("/api/admin/**", "/api/garments", "/api/segmentations/**", "/api/segmentation-methods").access(adminReady)
+                    .requestMatchers(HttpMethod.POST, "/api/workflows", "/api/recognitions", "/api/garments/*/workflows").access(adminReady)
+                    .requestMatchers("/api/**").access(passwordSettled)
                     .anyRequest().permitAll());
+        http.addFilterAfter(new org.springframework.web.filter.OncePerRequestFilter() {
+            @Override protected void doFilterInternal(jakarta.servlet.http.HttpServletRequest request, HttpServletResponse response,
+                    jakarta.servlet.FilterChain chain) throws jakarta.servlet.ServletException, IOException {
+                var session = request.getSession(false);
+                if (session != null && System.currentTimeMillis() - session.getCreationTime() >= absoluteLifetime.toMillis()) {
+                    // Drop the expired session and carry on anonymously: protected routes answer 401, login still works.
+                    session.invalidate(); org.springframework.security.core.context.SecurityContextHolder.clearContext();
+                }
+                chain.doFilter(request, response);
+            }
+        }, org.springframework.web.filter.CorsFilter.class);
         http.addFilterAfter(new PortableLoginFilter(portableLinks), org.springframework.web.filter.CorsFilter.class);
         return http.build();
     }

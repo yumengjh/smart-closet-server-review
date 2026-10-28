@@ -46,4 +46,36 @@ class LoginThrottleTest {
         assertThrows(IllegalArgumentException.class, () -> ClosetAccountService.normalizeDisplayName("a‮b"));
         assertNull(ClosetAccountService.normalizeDisplayName("   "));
     }
+    @Test void concurrentReservationsAreBounded() throws Exception {
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(20);
+        try {
+            var gate = new java.util.concurrent.CountDownLatch(1);
+            var futures = new java.util.ArrayList<java.util.concurrent.Future<Long>>();
+            for (int i = 0; i < 20; i++) futures.add(pool.submit(() -> { gate.await(); return throttle.reserveLogin("alice", "10.0.0.1"); }));
+            gate.countDown();
+            int allowed = 0;
+            for (var future : futures) if (future.get() == 0) allowed++;
+            assertEquals(3, allowed);
+        } finally { pool.shutdownNow(); }
+    }
+
+    @Test void verifiedPasswordGivesBackTheAddressSlotAndClearsTheUser() {
+        for (int round = 0; round < 20; round++) {
+            assertEquals(0, throttle.reserveLogin("user" + round, "10.0.0.5"), "successful logins must not eat the address limit");
+            throttle.loginSucceeded("user" + round, "10.0.0.5");
+        }
+        assertEquals(0, throttle.reserveLogin("bob", "10.0.0.6"));
+        assertEquals(0, throttle.reserveLogin("bob", "10.0.0.6"));
+        throttle.loginSucceeded("bob", "10.0.0.6");
+        for (int i = 0; i < 3; i++) assertEquals(0, throttle.reserveLogin("bob", "10.0.0.6"));
+        assertTrue(throttle.reserveLogin("bob", "10.0.0.6") > 0, "limit reached: further attempts are refused without being verified");
+    }
+
+    @Test void refusedAttemptsDoNotExtendTheWindow() {
+        for (int i = 0; i < 3; i++) assertEquals(0, throttle.reserveLogin("carol", "10.0.0.7"));
+        long first = throttle.reserveLogin("carol", "10.0.0.7");
+        assertTrue(first > 0);
+        now.addAndGet(60_000);
+        assertEquals(first - 60, throttle.reserveLogin("carol", "10.0.0.7"));
+    }
 }
