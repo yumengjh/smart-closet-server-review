@@ -11,6 +11,7 @@ final class AgentRuntimeFailure extends IOException {
         Map.entry("MODEL_LIMIT","本轮模型调用已达到上限。"),
         Map.entry("TRACE_FAILED","决策追踪未能保存。"),
         Map.entry("PERMIT_FAILED","模型资源许可未能确认。"),
+        Map.entry("GLOBAL_MODEL_BUDGET_EXCEEDED","全站今日模型调用额度已用完，请明天再试。"),
         Map.entry("EMPTY_MODEL_OUTPUT","模型没有返回回复。"),
         Map.entry("TIMEOUT","模型或工具请求超时或已取消。"),
         Map.entry("SCHEMA_ERROR","工具参数未通过校验。"),

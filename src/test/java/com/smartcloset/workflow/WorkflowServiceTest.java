@@ -161,7 +161,8 @@ class WorkflowServiceTest {
         var r1=new Request(0d,null,null,List.of(new Step(Type.GENERATE,Mode.TEXT_TO_IMAGE,new GenerationService.Request("test","image","shirt",first),null)));
         var r2=new Request(0d,null,null,List.of(new Step(Type.GENERATE,Mode.TEXT_TO_IMAGE,new GenerationService.Request("test","image","shirt",second),null)));
         UUID id=UUID.randomUUID();restarted.submit(id,r1,null);assertEquals(id,restarted.submit(id,r2,null).id());
-        var queued=restarted.submit(UUID.randomUUID(),r1,null);assertEquals(Status.QUEUED,queued.status());restarted.cancel(queued.id());
+        var full=assertThrows(com.smartcloset.image.ProcessingException.class,()->restarted.submit(UUID.randomUUID(),r1,null));
+        assertEquals("WORKFLOW_QUEUE_FULL",full.code());
         restarted.cancel(id);
     }
 
