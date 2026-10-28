@@ -124,8 +124,11 @@ public class AuthController {
 
     @PostMapping("/password") public ResponseEntity<?> password(@RequestBody PasswordChange request, HttpServletRequest servletRequest,
             HttpServletResponse response) {
-        var rejected = verifyCurrentPassword(request.currentPassword(), servletRequest);
-        if (rejected != null) return rejected;
+        // A must-change session was opened with the initial password just now; changePassword skips the current one too.
+        if (!accounts.mustChange(ClosetIdentity.username())) {
+            var rejected = verifyCurrentPassword(request.currentPassword(), servletRequest);
+            if (rejected != null) return rejected;
+        }
         try {
             String name = ClosetIdentity.username(); accounts.changePassword(name, request.currentPassword(), request.newPassword());
             int revoked = Boolean.FALSE.equals(request.signOutOthers()) ? 0
