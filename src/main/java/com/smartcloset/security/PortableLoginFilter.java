@@ -11,7 +11,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
 /** Enforce portable grants on every request, including asset and administrator routes. */
 final class PortableLoginFilter extends OncePerRequestFilter {
     private final PortableLoginService links;
-    PortableLoginFilter(PortableLoginService links) { this.links = links; }
+    private final SecurityAudit audit;
+    PortableLoginFilter(PortableLoginService links) { this(links, null); }
+    PortableLoginFilter(PortableLoginService links, SecurityAudit audit) { this.links = links; this.audit = audit; }
 
     @Override protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain) throws ServletException, IOException {
         String path;
@@ -30,8 +32,10 @@ final class PortableLoginFilter extends OncePerRequestFilter {
                 if (path.startsWith("/api/") && !loginEntry) { deny(response, 401, "登录授权已撤销或到期，请重新登录。"); return; }
             } else if (path.equals("/api/auth/password") || path.startsWith("/api/auth/portable-links")
                     || path.startsWith("/api/auth/sessions") || path.equals("/api/auth/deactivate")) {
+                if (audit != null) audit.accessDenied(request, auth, "reason=PORTABLE_SESSION");
                 deny(response, 403, "链接登录不能修改密码或管理登录授权，请使用账号密码登录。"); return;
             } else if (!"GET".equals(request.getMethod()) && (path.startsWith("/api/admin/users") || path.startsWith("/api/admin/invites"))) {
+                if (audit != null) audit.accessDenied(request, auth, "reason=PORTABLE_SESSION");
                 deny(response, 403, "链接登录不能管理账号，请使用账号密码登录。"); return;
             }
         }

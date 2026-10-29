@@ -34,10 +34,11 @@ public class AuthController {
     private final RegistrationService registrations;
     private final AccountEvents events;
     private final ClosetSessionRevoker sessions;
+    private final SecurityAudit audit;
     public AuthController(AuthenticationManager authentication, SecurityContextRepository contexts, ClosetAccountService accounts, PortableLoginService portableLinks,
-            LoginThrottle throttle, RegistrationService registrations, AccountEvents events, ClosetSessionRevoker sessions) {
+            LoginThrottle throttle, RegistrationService registrations, AccountEvents events, ClosetSessionRevoker sessions, SecurityAudit audit) {
         this.authentication = authentication; this.contexts = contexts; this.accounts = accounts; this.portableLinks = portableLinks;
-        this.throttle = throttle; this.registrations = registrations; this.events = events; this.sessions = sessions;
+        this.throttle = throttle; this.registrations = registrations; this.events = events; this.sessions = sessions; this.audit = audit;
     }
 
     @GetMapping("/csrf") public Map<String, String> csrf(CsrfToken token) { return Map.of("token", token.getToken()); }
@@ -46,16 +47,24 @@ public class AuthController {
     @PostMapping("/login") public ResponseEntity<?> login(@RequestBody Credentials credentials, HttpServletRequest request, HttpServletResponse response) {
         String address = request.getRemoteAddr();
         long wait = throttle.reserveLogin(credentials.username(), address);
-        if (wait > 0) return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header("Retry-After", Long.toString(wait))
+        if (wait > 0) {
+            audit.loginLocked(credentials.username(), lockScope(credentials.username()));
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header("Retry-After", Long.toString(wait))
                 .body(Map.of("code", "LOGIN_THROTTLED", "message", "登录失败次数过多，请 " + Math.max(1, (wait + 59) / 60) + " 分钟后再试。"));
+        }
         try {
             var auth = authentication.authenticate(UsernamePasswordAuthenticationToken.unauthenticated(credentials.username(), credentials.password()));
             throttle.loginSucceeded(auth.getName(), address);
             return ResponseEntity.ok(signIn(auth, request, response));
         } catch (AuthenticationException e) {
+            audit.loginFailed(credentials.username());
+            // The failure just booked may have been the one that reaches the limit: show the lock at the moment it engages.
+            if (throttle.loginRetryAfter(credentials.username(), address) > 0) audit.loginLocked(credentials.username(), lockScope(credentials.username()));
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("code", "BAD_CREDENTIALS", "message", "账号或密码不正确。"));
         }
     }
+
+    private String lockScope(String username) { return throttle.userLock(username).locked() ? "ACCOUNT" : "ADDRESS"; }
 
     @GetMapping("/registration") public Map<String, String> registration() { return Map.of("mode", registrations.mode().name()); }
 
@@ -66,8 +75,14 @@ public class AuthController {
         long wait = throttle.tryRegister(request.getRemoteAddr());
         if (wait > 0) return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header("Retry-After", Long.toString(wait))
                 .body(Map.of("code", "REGISTRATION_THROTTLED", "message", "注册过于频繁，请稍后再试。"));
-        var registered = registrations.register(body.username(), body.password(), body.displayName(), body.inviteCode());
+        RegistrationService.Registered registered;
+        try { registered = registrations.register(body.username(), body.password(), body.displayName(), body.inviteCode()); }
+        catch (com.smartcloset.image.ProcessingException e) {
+            if ("INVITE_INVALID".equals(e.code())) audit.inviteRejected(body.username(), e.code());
+            throw e;
+        }
         events.record(registered.username(), registered.username(), "REGISTERED", "via=" + registered.registeredVia());
+        if (registered.inviteId() != null) audit.inviteUsed(registered.username(), registered.inviteId());
         var account = accounts.find(registered.username());
         var auth = UsernamePasswordAuthenticationToken.authenticated(account.username(), null, List.of(new SimpleGrantedAuthority("ROLE_" + account.role())));
         return ResponseEntity.ok(signIn(auth, request, response));
@@ -86,6 +101,7 @@ public class AuthController {
 
     @PostMapping("/portable-login") public ResponseEntity<?> portableLogin(@RequestBody PortableLoginRequest request, HttpServletRequest servletRequest, HttpServletResponse response) {
         var grant = portableLinks.consume(request.token());
+        if (grant == null) audit.portableLoginFailed();
         if (grant == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).header("Cache-Control", "no-store").body(Map.of("message", "便携登录链接无效、已使用或已过期，请让分享者重新生成。"));
         String owner = grant.owner();
         var account = accounts.find(owner);
@@ -96,6 +112,7 @@ public class AuthController {
         servletRequest.getSession().setAttribute(PortableLoginService.SESSION_LINK, grant.id());
         servletRequest.getSession().setAttribute(ClosetSessionRevoker.DEVICE_ATTRIBUTE, ClosetSessionRevoker.device(servletRequest.getHeader("User-Agent")));
         contexts.saveContext(context, servletRequest, response);
+        events.record(owner, owner, "LOGIN_SUCCEEDED", "via=portable-link");
         return ResponseEntity.ok().header("Cache-Control", "no-store").body(new UserView(owner, account.role(), account.mustChangePassword(), true, accounts.displayName(owner)));
     }
 
@@ -142,7 +159,10 @@ public class AuthController {
         String name = ClosetIdentity.username();
         long wait = throttle.reserveLogin(name, request.getRemoteAddr());
         if (wait > 0) return ResponseEntity.status(429).header("Retry-After", Long.toString(wait)).body(Map.of("message", "密码验证次数过多，请稍后再试。"));
-        if (!accounts.matches(name, password)) return ResponseEntity.badRequest().body(Map.of("message", "当前密码不正确。"));
+        if (!accounts.matches(name, password)) {
+            audit.passwordConfirmFailed(name);
+            return ResponseEntity.badRequest().body(Map.of("message", "当前密码不正确。"));
+        }
         throttle.loginSucceeded(name, request.getRemoteAddr());
         return null;
     }

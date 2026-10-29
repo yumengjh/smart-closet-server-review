@@ -20,7 +20,7 @@ public class RegistrationService {
             Long revokedAtMs, String status) {}
     public record CreatedInvite(String id, String note, int maxUses, int usedCount, String createdBy, long createdAtMs, long expiresAtMs,
             Long revokedAtMs, String status, String code) {}
-    public record Registered(String username, String registeredVia) {}
+    public record Registered(String username, String registeredVia, String inviteId) {}
     public record ModeState(AccountProperties.Registration mode, AccountProperties.Registration configuredMode, boolean overridden,
             String updatedBy, Long updatedAtMs, int activeInviteCount) {}
     public record InvitePage(List<Invite> items, long total, int page, int size) {}
@@ -93,7 +93,7 @@ public class RegistrationService {
         try { accounts.create(username, password, "USER", displayName, via, inviteId, false); }
         catch (ClosetAccountService.UsernameTakenException e) { throw taken(); }
         catch (IllegalArgumentException e) { throw invalid(e.getMessage()); }
-        return new Registered(username, via);
+        return new Registered(username, via, inviteId);
     }
 
     @Transactional

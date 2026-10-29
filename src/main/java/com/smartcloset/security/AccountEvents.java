@@ -2,14 +2,12 @@ package com.smartcloset.security;
 
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
-/** Account-level history (register, login, password, profile, admin actions). Never stores passwords, codes, IPs or user agents. */
+/** Account-level history (register, login, password, profile, admin actions, security events). Never stores passwords, codes, IPs or user agents. */
 @Component
 public class AccountEvents {
-    static final long RETENTION_MS = 180L * 24 * 60 * 60 * 1000;
     public record Event(long occurredAtMs, String actor, String action, String detail) {}
     private final JdbcTemplate jdbc;
     public AccountEvents(JdbcTemplate jdbc) { this.jdbc = jdbc; }
@@ -18,8 +16,10 @@ public class AccountEvents {
         long now = System.currentTimeMillis();
         jdbc.update("INSERT INTO account_event(id,occurred_at_ms,username,actor,action,detail) VALUES(?,?,?,?,?,?)",
                 UUID.randomUUID().toString(), now, username, actor == null ? username : truncate(actor, 200), action, detail == null ? null : truncate(detail, 500));
-        if (ThreadLocalRandom.current().nextInt(100) == 0) jdbc.update("DELETE FROM account_event WHERE occurred_at_ms<?", now - RETENTION_MS);
     }
+
+    /** Retention is applied by {@link SecurityAuditRetention} on a schedule, never as a side effect of writing. */
+    public int deleteBefore(long cutoffMs) { return jdbc.update("DELETE FROM account_event WHERE occurred_at_ms<?", cutoffMs); }
 
     public List<Event> recent(String username, int limit) {
         return jdbc.query("SELECT occurred_at_ms,actor,action,detail FROM account_event WHERE username=? ORDER BY occurred_at_ms DESC, id LIMIT ?",
