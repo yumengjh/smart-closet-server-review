@@ -82,7 +82,7 @@ public class SecurityConfiguration {
 
     @Bean SecurityFilterChain closetSecurity(HttpSecurity http, ClosetAccountService accounts,
             SecurityContextRepository contexts, PortableLoginService portableLinks, tools.jackson.databind.ObjectMapper json,
-            CorsConfigurationSource corsConfigurationSource, CookieCsrfTokenRepository csrfTokenRepository,
+            CorsConfigurationSource corsConfigurationSource, CookieCsrfTokenRepository csrfTokenRepository, SecurityAudit audit,
             @Value("${closet.account.session-absolute-lifetime:30d}") java.time.Duration absoluteLifetime) throws Exception {
         org.springframework.security.authorization.AuthorizationManager<org.springframework.security.web.access.intercept.RequestAuthorizationContext> passwordSettled =
                 (authentication, context) -> {
@@ -103,10 +103,10 @@ public class SecurityConfiguration {
                     .accessDeniedHandler((request, response, error) -> {
                         var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
                         var account = signedIn(auth) ? accounts.find(auth.getName()) : null;
-                        if (error instanceof CsrfException) writeError(response, json, 403, "CSRF_INVALID", "安全校验已失效，请刷新页面后重新提交。");
+                        if (error instanceof CsrfException) { audit.csrfRejected(request, auth); writeError(response, json, 403, "CSRF_INVALID", "安全校验已失效，请刷新页面后重新提交。"); }
                         else if (account != null && account.enabled() && account.mustChangePassword())
                             writeError(response, json, 403, "PASSWORD_CHANGE_REQUIRED", "请先修改初始密码，再使用衣柜功能。");
-                        else writeError(response, json, 403, "ACCESS_DENIED", "当前账号无权执行此操作。");
+                        else { audit.accessDenied(request, auth, null); writeError(response, json, 403, "ACCESS_DENIED", "当前账号无权执行此操作。"); }
                     }))
             .securityContext(context -> context.securityContextRepository(contexts))
             .sessionManagement(session -> session
@@ -142,7 +142,7 @@ public class SecurityConfiguration {
                 chain.doFilter(request, response);
             }
         }, org.springframework.web.filter.CorsFilter.class);
-        http.addFilterAfter(new PortableLoginFilter(portableLinks), org.springframework.web.filter.CorsFilter.class);
+        http.addFilterAfter(new PortableLoginFilter(portableLinks, audit), org.springframework.web.filter.CorsFilter.class);
         return http.build();
     }
 
