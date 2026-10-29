@@ -35,10 +35,10 @@ public class QuotaPolicy {
     public void setOverrides(String owner, Overrides overrides) {
         for (Integer value : new Integer[]{overrides.imageDailyLimit(), overrides.agentDailyLimit()})
             if (value != null && (value < 0 || value > 1000)) throw new IllegalArgumentException("额度需在 0 到 1000 之间。");
-        jdbc.update("DELETE FROM closet_user_quota WHERE owner_username=?", owner);
-        if (overrides.imageDailyLimit() != null || overrides.agentDailyLimit() != null)
-            jdbc.update("INSERT INTO closet_user_quota(owner_username,image_daily_limit,agent_daily_limit,updated_at_ms) VALUES(?,?,?,?)",
-                    owner, overrides.imageDailyLimit(), overrides.agentDailyLimit(), System.currentTimeMillis());
+        // Upsert only the two message limits: the row may also carry the assistant token-budget override, which this call must not touch.
+        jdbc.update("MERGE INTO closet_user_quota(owner_username,image_daily_limit,agent_daily_limit,updated_at_ms) KEY(owner_username) VALUES(?,?,?,?)",
+                owner, overrides.imageDailyLimit(), overrides.agentDailyLimit(), System.currentTimeMillis());
+        jdbc.update("DELETE FROM closet_user_quota WHERE owner_username=? AND image_daily_limit IS NULL AND agent_daily_limit IS NULL AND agent_token_daily_limit IS NULL", owner);
     }
 
     public Snapshot snapshot(String owner) {
