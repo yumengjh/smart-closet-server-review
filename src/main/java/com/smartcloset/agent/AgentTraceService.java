@@ -20,6 +20,23 @@ public class AgentTraceService {
     public AgentTraceService(JdbcTemplate db,ObjectMapper json,AgentRepository repo,PlatformTransactionManager manager) {
         this.db=db;this.json=json;this.repo=repo;this.tx=new TransactionTemplate(manager);
     }
+    private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(AgentTraceService.class);
+    /** Issue #126: traces are debugging evidence, not an archive. Runs older than this many days are deleted (0 or less keeps them forever). */
+    @org.springframework.beans.factory.annotation.Value("${closet.agent.trace-retention-days:30}") private int retentionDays=30;
+    private java.util.concurrent.ScheduledExecutorService janitor;
+    @jakarta.annotation.PostConstruct
+    void startJanitor() {
+        janitor=java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r->{var t=new Thread(r,"agent-trace-janitor");t.setDaemon(true);return t;});
+        janitor.scheduleWithFixedDelay(()->{try{purgeExpired();}catch(RuntimeException e){log.warn("agent trace purge failed: {}",e.getClass().getSimpleName());}},1,6*60,java.util.concurrent.TimeUnit.MINUTES);
+    }
+    @jakarta.annotation.PreDestroy void stopJanitor() { if(janitor!=null)janitor.shutdownNow(); }
+    /** Deletes finished trace runs (and, by cascade, their events and board links) older than the retention period. */
+    public int purgeExpired() {
+        if(retentionDays<=0)return 0;
+        int removed=db.update("DELETE FROM agent_trace_run WHERE created_at<? AND status<>'RUNNING'",System.currentTimeMillis()-retentionDays*86_400_000L);
+        if(removed>0)log.info("agent trace purge removed={} retentionDays={}",removed,retentionDays);
+        return removed;
+    }
     @jakarta.annotation.PostConstruct
     public void recoverInterruptedRuns() {
         for(String request:db.query("SELECT request_id FROM agent_trace_run WHERE status='RUNNING'",(r,n)->r.getString(1))) {
@@ -37,7 +54,7 @@ public class AgentTraceService {
         db.update("UPDATE agent_trace_run SET status=? WHERE request_id=?",status,request);redactions.remove(request);
     }
     public Map<String,Object> append(String request,String phase,String status,String label,Object detail) {
-        JsonNode safe=sanitize(request,json.valueToTree(detail));
+        JsonNode safe=capSize(sanitize(request,json.valueToTree(detail)));
         return tx.execute(t->{
             Long seq=db.queryForObject("SELECT next_seq FROM agent_trace_run WHERE request_id=? FOR UPDATE",Long.class,request)+1;
             db.update("UPDATE agent_trace_run SET next_seq=? WHERE request_id=?",seq,request);
@@ -46,6 +63,15 @@ public class AgentTraceService {
             return Map.of("requestId",request,"seq",seq,"phase",phase,"status",status,"label",label,"createdAt",now);
         });
     }
+    /** Personal details that can sit in free text (chat, memories, tool results): contact, identity, age, sex, birthday, address. */
+    private static final java.util.List<java.util.regex.Pattern> PERSONAL_TEXT=java.util.List.of(
+        java.util.regex.Pattern.compile("(?<![0-9])1[3-9][0-9]{9}(?![0-9])"),
+        java.util.regex.Pattern.compile("(?<![0-9])[0-9]{17}[0-9Xx](?![0-9])"),
+        java.util.regex.Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"),
+        java.util.regex.Pattern.compile("[0-9]{1,3}\\s*岁"),
+        java.util.regex.Pattern.compile("(?:性别|生日|出生(?:日期)?|住址|地址|微信号?)\\s*[:：=是为]?\\s*[^\\s，。；;,\\n]{1,30}"),
+        java.util.regex.Pattern.compile("(?:住在|家在)[^，。；;,\\n]{2,30}"),
+        java.util.regex.Pattern.compile("(?:我是|是个?)(?:男生|女生|男性|女性|男孩|女孩)"));
     JsonNode sanitize(String request,JsonNode value) {
         if(value.isObject()) {
             var result=json.createObjectNode();boolean personal=value.path("category").isTextual()&&"PERSONAL".equals(value.path("category").asText());
@@ -57,10 +83,18 @@ public class AgentTraceService {
             String text=value.asText();for(String hidden:redactions.getOrDefault(request,List.of()))text=text.replace(hidden,"[已隐藏]");
             text=text.replaceAll("data:image/[^\\s\"']+","[图片数据已隐藏]");
             text=text.replaceAll("(?i)(?:Bearer\\s+)[A-Za-z0-9._~+/=-]+","Bearer [已隐藏]");
-            text=text.replaceAll("(?i)(身高|体重|胸围|腰围|臀围|height|weight)\\s*[:：=]?\\s*\\d+(?:\\.\\d+)?\\s*(?:cm|kg|厘米|公斤|千克)?","$1[已隐藏]");
+            text=text.replaceAll("(?i)(身高|体重|胸围|腰围|臀围|三围|体脂|height|weight)\\s*[:：=]?\\s*\\d+(?:\\.\\d+)?\\s*(?:cm|kg|厘米|公斤|千克)?","$1[已隐藏]");
+            for(var pattern:PERSONAL_TEXT)text=pattern.matcher(text).replaceAll("[个人信息已隐藏]");
             return json.valueToTree(text);
         }
         return value;
+    }
+    private static final int MAX_DETAIL_CHARACTERS=200_000;
+    /** A single event never stores more than this; a longer one keeps its head and says how long it was. */
+    private JsonNode capSize(JsonNode safe) {
+        String text=json.writeValueAsString(safe);
+        if(text.length()<=MAX_DETAIL_CHARACTERS)return safe;
+        var out=json.createObjectNode();out.put("truncated",true);out.put("characters",text.length());out.put("head",text.substring(0,MAX_DETAIL_CHARACTERS/2));return out;
     }
     private void owned(String owner,String session,String request) {
         repo.session(owner,session);

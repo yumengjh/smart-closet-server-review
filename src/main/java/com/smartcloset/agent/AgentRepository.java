@@ -35,10 +35,25 @@ public class AgentRepository {
         return db.query("SELECT * FROM agent_session WHERE id=? AND owner_username=?",
             (r,n)->new Session(r.getString("id"),r.getString("title"),r.getString("model"),r.getLong("created_at"),r.getLong("updated_at")),id,owner).stream().findFirst().orElseThrow(AgentRepository::notFound);
     }
+    /** Issue #125: an account keeps a bounded number of conversations and a bounded number of messages in each; the oldest idle ones go first. */
+    @org.springframework.beans.factory.annotation.Value("${closet.agent.max-sessions:200}") private int maxSessions=200;
+    @org.springframework.beans.factory.annotation.Value("${closet.agent.max-messages-per-session:600}") private int maxMessages=600;
     public Session create(String owner) {
         String id=UUID.randomUUID().toString(); long now=System.currentTimeMillis();
-        db.update("INSERT INTO agent_session(id,owner_username,title,created_at,updated_at) VALUES(?,?,?, ?,?)",id,owner,"新对话",now,now);
+        tx.executeWithoutResult(t->{
+            db.queryForObject("SELECT username FROM closet_user WHERE username=? FOR UPDATE",String.class,owner);
+            int excess=db.queryForObject("SELECT COUNT(*) FROM agent_session WHERE owner_username=?",Integer.class,owner)-(maxSessions-1);
+            if(excess>0)db.update("DELETE FROM agent_session WHERE id IN (SELECT id FROM agent_session WHERE owner_username=? AND active_run IS NULL ORDER BY updated_at ASC LIMIT ?)",owner,excess);
+            db.update("INSERT INTO agent_session(id,owner_username,title,created_at,updated_at) VALUES(?,?,?, ?,?)",id,owner,"新对话",now,now);
+        });
         return session(owner,id);
+    }
+    /** Drops a session's oldest messages once it passes the cap, keeping about five sixths of it; the running turn is never touched. */
+    private void trimSession(String id) {
+        int count=db.queryForObject("SELECT COUNT(*) FROM agent_message WHERE session_id=?",Integer.class,id);
+        if(count<=maxMessages)return;
+        int remove=count-maxMessages*5/6;
+        db.update("DELETE FROM agent_message WHERE id IN (SELECT id FROM agent_message WHERE session_id=? AND status<>'RUNNING' ORDER BY created_at ASC,id ASC LIMIT ?)",id,remove);
     }
     public Session update(String owner, String id, String title, String model) {
         session(owner,id); checkModel(model);
@@ -81,30 +96,51 @@ public class AgentRepository {
         }
         return list;
     }
+    /** The context epoch of every message in a session, read in one query (the history used to ask once per message). */
+    public Map<String,Long> messageEpochs(String session) {
+        var out=new HashMap<String,Long>();
+        db.query("SELECT id,context_epoch FROM agent_message WHERE session_id=?",(r)->{out.put(r.getString(1),r.getLong(2));},session);
+        return out;
+    }
     public void begin(String owner,String id,String requestId,String text) {
         begin(owner,id,requestId,text,text);
     }
-    public void begin(String owner,String id,String requestId,String text,String modelContent) {
+    public void begin(String owner,String id,String requestId,String text,String modelContent) { begin(owner,id,requestId,text,modelContent,true); }
+    /**
+     * Starts a turn. Issue #120: a turn that calls no model (a click on a pending choice card) passes {@code charge=false}: it is not
+     * counted and is allowed even when the day's quota is used up.
+     * @return the quota day that was charged, or {@code null} when nothing was charged
+     */
+    public LocalDate begin(String owner,String id,String requestId,String text,String modelContent,boolean charge) {
         final String content=clean(text,4000);
         String model=clean(modelContent,4000);
         String events=json.writeValueAsString(content.equals(model)?List.of():List.of(Map.of("event","model_input","data",Map.of("content",model))));
         try { UUID.fromString(requestId); } catch(Exception e){throw invalid("请求 ID 无效。");}
-        tx.executeWithoutResult(t->{
+        return tx.execute(t->{
             db.queryForObject("SELECT username FROM closet_user WHERE username=? FOR UPDATE",String.class,owner);
             assertIdle(owner,id);
             if(db.queryForObject("SELECT COUNT(*) FROM agent_message WHERE id=?",Integer.class,requestId)>0)
                 throw new ProcessingException(HttpStatus.CONFLICT,"AGENT_ALREADY_SUBMITTED","这条消息已经提交，请查看会话结果，不要重复扣费。");
             LocalDate day=LocalDate.now(ZoneId.of("Asia/Shanghai"));
-            var used=db.query("SELECT used FROM agent_daily_quota WHERE owner_username=? AND quota_date=?",(r,n)->r.getInt(1),owner,java.sql.Date.valueOf(day));
-            if(!used.isEmpty() && used.getFirst()>=quotas.agentDailyLimit(owner)) throw new ProcessingException(HttpStatus.TOO_MANY_REQUESTS,"AGENT_QUOTA_EXCEEDED","今天的助手消息额度已用完，明天再来。");
-            if(used.isEmpty()) db.update("INSERT INTO agent_daily_quota VALUES(?,?,1)",owner,java.sql.Date.valueOf(day));
-            else db.update("UPDATE agent_daily_quota SET used=used+1 WHERE owner_username=? AND quota_date=?",owner,java.sql.Date.valueOf(day));
+            if(charge) {
+                var used=db.query("SELECT used FROM agent_daily_quota WHERE owner_username=? AND quota_date=?",(r,n)->r.getInt(1),owner,java.sql.Date.valueOf(day));
+                if(!used.isEmpty() && used.getFirst()>=quotas.agentDailyLimit(owner)) throw new ProcessingException(HttpStatus.TOO_MANY_REQUESTS,"AGENT_QUOTA_EXCEEDED","今天的助手消息额度已用完，明天再来。");
+                if(used.isEmpty()) db.update("INSERT INTO agent_daily_quota VALUES(?,?,1)",owner,java.sql.Date.valueOf(day));
+                else db.update("UPDATE agent_daily_quota SET used=used+1 WHERE owner_username=? AND quota_date=?",owner,java.sql.Date.valueOf(day));
+            }
             long now=System.currentTimeMillis();
             db.update("INSERT INTO agent_message(id,session_id,role,content,status,events_json,created_at) VALUES(?,?,?,?,'COMPLETE',?,?)",requestId,id,"user",content,events,now);
             db.update("INSERT INTO agent_message(id,session_id,role,content,status,events_json,created_at,request_id) VALUES(?,?,'assistant','','RUNNING','[]',?,?)",UUID.randomUUID().toString(),id,now+1,requestId);
             db.update("UPDATE agent_message SET context_epoch=(SELECT context_epoch FROM agent_session WHERE id=?) WHERE session_id=? AND (id=? OR request_id=?)",id,id,requestId,requestId);
             db.update("UPDATE agent_session SET active_run=?,active_at=?,updated_at=?,title=CASE WHEN title='新对话' THEN ? ELSE title END WHERE id=? AND owner_username=?",requestId,now,now,content.substring(0,Math.min(30,content.length())),id,owner);
+            trimSession(id);
+            return charge?day:null;
         });
+    }
+    /** Gives one charge back (Issue #120): the turn failed or was stopped, so it must not eat the day's quota. */
+    public void refund(String owner,LocalDate day) {
+        if(day==null)return;
+        db.update("UPDATE agent_daily_quota SET used=used-1 WHERE owner_username=? AND quota_date=? AND used>0",owner,java.sql.Date.valueOf(day));
     }
     public void finish(String owner,String id,String requestId,String text,String status,List<Map<String,Object>> events) {
         tx.executeWithoutResult(t->{
