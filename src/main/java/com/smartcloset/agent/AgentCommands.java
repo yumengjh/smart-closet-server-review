@@ -12,7 +12,32 @@ import org.springframework.http.HttpStatus;
 
 @Service
 public class AgentCommands {
-    public record Prepare(String kind,UUID targetId,long revision,JsonNode parameters,String idempotencyKey) {}
+    /** Where a command came from: the session and the turn (request) that prepared it. */
+    public record Origin(String sessionId,String requestId) { static final Origin NONE=new Origin(null,null); }
+    public record Prepare(String kind,UUID targetId,long revision,JsonNode parameters,String idempotencyKey,Origin origin) {
+        public Prepare(String kind,UUID targetId,long revision,JsonNode parameters,String idempotencyKey){this(kind,targetId,revision,parameters,idempotencyKey,Origin.NONE);}
+    }
+    private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(AgentCommands.class);
+    /** Kinds that change or delete something the user cares about; they also leave an account event (Issue #126). */
+    static final Set<String> AUDITED=Set.of("GARMENT_BATCH","GARMENT_TRASH","PROFILE_EDIT","BASELINE_DELETE","OOTD_DELETE","MEMORY_PATCH");
+    @org.springframework.beans.factory.annotation.Autowired private com.smartcloset.security.AccountEvents accountEvents;
+    /** A short stable digest of the account name for application logs: enough to follow one user, no name in the log line. */
+    static String userKey(String owner){
+        try{return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(("agent-audit:"+owner).getBytes(java.nio.charset.StandardCharsets.UTF_8))).substring(0,12);}
+        catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
+    }
+    /** One INFO line per decision (ids, kind, hashed owner, outcome; never parameters or text) and, for audited kinds, an account event. */
+    private void audit(String owner,String event,Command c,String detail){
+        var row=db.queryForList("SELECT session_id,request_id FROM agent_command WHERE id=?",c.id());
+        String session=row.isEmpty()?null:(String)row.getFirst().get("SESSION_ID"),request=row.isEmpty()?null:(String)row.getFirst().get("REQUEST_ID");
+        log.info("agent command event={} id={} kind={} user={} session={} request={} status={} {}",event,c.id(),c.kind(),userKey(owner),session,request,c.status(),detail);
+        if(AUDITED.contains(c.kind())&&accountEvents!=null)accountEvents.record(owner,owner,"AGENT_COMMAND","event="+event+" kind="+c.kind()+" id="+c.id()+" session="+session+" request="+request+" "+detail);
+    }
+    /** Stamps session and turn on a command that another class inserted (platform and generation commands). */
+    public void stamp(String owner,String id,Origin origin){
+        if(origin==null||origin.sessionId()==null)return;
+        db.update("UPDATE agent_command SET session_id=?,request_id=? WHERE id=? AND owner_username=? AND session_id IS NULL",origin.sessionId(),origin.requestId(),id,owner);
+    }
     public record Command(String id,String kind,JsonNode parameters,String status,boolean requiresConfirmation,long expiresAt,JsonNode result,boolean canUndo,boolean contextChanged) {}
     @org.springframework.beans.factory.annotation.Autowired private AgentMemoryDocuments documents;
     @org.springframework.beans.factory.annotation.Autowired private AgentRenderCommands renderCommands;
@@ -55,15 +80,33 @@ public class AgentCommands {
             }
             var before=json.createObjectNode();before.put("revision",item.revision());before.put("status",item.status());if(item.name()!=null)before.put("name",item.name());before.put("favorite",item.favorite());before.set("overrides",json.valueToTree(item.overrides()));
             String id=UUID.randomUUID().toString();long now=System.currentTimeMillis();
-            db.update("INSERT INTO agent_command(id,owner_username,kind,parameters_json,before_json,expected_revision,status,requires_confirmation,idempotency_key,created_at,expires_at) VALUES(?,?,?,?,?,?,'PREPARED',?,?,?,?)",id,owner,request.kind(),json.writeValueAsString(params),json.writeValueAsString(before),request.revision(),confirmation,request.idempotencyKey(),now,now+600000);
-            return confirmation?get(owner,id):execute(owner,id);
+            db.update("INSERT INTO agent_command(id,owner_username,kind,parameters_json,before_json,expected_revision,status,requires_confirmation,idempotency_key,created_at,expires_at,session_id,request_id) VALUES(?,?,?,?,?,?,'PREPARED',?,?,?,?,?,?)",id,owner,request.kind(),json.writeValueAsString(params),json.writeValueAsString(before),request.revision(),confirmation,request.idempotencyKey(),now,now+600000,request.origin().sessionId(),request.origin().requestId());
+            return confirmation?get(owner,id):execute(owner,id,true);
         });
     }
-    public Command execute(String owner,String id) {
-        return tx.execute(t -> {
-            var locked=db.queryForList("SELECT * FROM agent_command WHERE id=? AND owner_username=? FOR UPDATE",id,owner);if(locked.isEmpty())throw AgentRepository.notFound();var command=get(owner,id);
-            if(command.status().equals("SUCCEEDED"))return command;
-            if(!command.status().equals("PREPARED")||command.expiresAt()<System.currentTimeMillis())throw new ProcessingException(HttpStatus.CONFLICT,"COMMAND_EXPIRED","操作已取消、已使用或过期，请重新准备。");
+    /** The user's click on a confirmation card. */
+    public Command execute(String owner,String id) { return execute(owner,id,false); }
+    /** @param auto the backend ran it right after preparing, without a click (low-risk, undoable commands only) */
+    Command execute(String owner,String id,boolean auto) {
+        try {
+            return tx.execute(t -> {
+                var locked=db.queryForList("SELECT * FROM agent_command WHERE id=? AND owner_username=? FOR UPDATE",id,owner);if(locked.isEmpty())throw AgentRepository.notFound();var command=get(owner,id);
+                if(command.status().equals("SUCCEEDED"))return command;
+                if(!command.status().equals("PREPARED")||command.expiresAt()<System.currentTimeMillis())throw new ProcessingException(HttpStatus.CONFLICT,"COMMAND_EXPIRED","操作已取消、已使用或过期，请重新准备。");
+                long now=System.currentTimeMillis();
+                db.update("UPDATE agent_command SET confirmed_at=?,executed_at=?,auto_executed=? WHERE id=?",auto?null:now,now,auto,id);
+                var done=dispatch(owner,id,command);
+                db.update("UPDATE agent_command SET finished_at=? WHERE id=?",System.currentTimeMillis(),id);
+                audit(owner,auto?"AUTO_EXECUTED":"CONFIRMED",done,"");
+                return done;
+            });
+        } catch(RuntimeException e) {
+            log.warn("agent command failed id={} user={} error={}",id,userKey(owner),e instanceof ProcessingException pe?pe.code():e.getClass().getSimpleName());
+            throw e;
+        }
+    }
+    private Command dispatch(String owner,String id,Command command) {
+        {
             if(AgentPlatformCommands.KINDS.contains(command.kind()))return platformCommands.execute(owner,id);
             if(command.kind().endsWith("_GENERATION"))return renderCommands.execute(owner,id);
             var p=command.parameters();if(command.kind().equals("MEMORY_PATCH")){
@@ -82,10 +125,20 @@ public class AgentCommands {
             var result=Map.of("targetId",target,"revision",changed.revision(),"status",changed.status(),"changes",p,"canUndo",true);
             db.update("UPDATE agent_command SET status='SUCCEEDED',after_revision=?,result_json=? WHERE id=?",changed.revision(),json.writeValueAsString(result),id);
             return get(owner,id);
-        });
+        }
     }
-    public Command cancel(String owner,String id){get(owner,id);db.update("UPDATE agent_command SET status='CANCELLED' WHERE id=? AND owner_username=? AND status='PREPARED'",id,owner);return get(owner,id);}
+    public Command cancel(String owner,String id){
+        get(owner,id);long now=System.currentTimeMillis();
+        boolean changed=db.update("UPDATE agent_command SET status='CANCELLED',cancelled_at=?,finished_at=? WHERE id=? AND owner_username=? AND status='PREPARED'",now,now,id,owner)==1;
+        var c=get(owner,id);if(changed)audit(owner,"CANCELLED",c,"");return c;
+    }
     public Command undo(String owner,String id) {
+        var undone=undoInTransaction(owner,id);
+        db.update("UPDATE agent_command SET undone_at=? WHERE id=?",System.currentTimeMillis(),id);
+        audit(owner,"UNDONE",undone,"");
+        return undone;
+    }
+    private Command undoInTransaction(String owner,String id) {
         return tx.execute(t -> {
             var rows=db.queryForList("SELECT * FROM agent_command WHERE id=? AND owner_username=? FOR UPDATE",id,owner);if(rows.isEmpty())throw AgentRepository.notFound();var row=rows.getFirst();var cmd=get(owner,id);
             if(!cmd.status().equals("SUCCEEDED"))throw conflict();
@@ -116,7 +169,7 @@ public class AgentCommands {
             throw AgentRepository.invalid("记忆内容必须来自用户本条消息的原话，依据要与写入内容对应。");
         boolean unmentioned=Set.of("REMOVE","REPLACE").contains(operation)&&!AgentInjectionGuard.grounded(removed,userText);
         boolean confirmation=untrustedRead||unmentioned||kind.equals("SENSITIVE")||operation.equals("REPLACE_ALL")||removed.length()>1000||(!doc.content().isBlank()&&removed.length()>doc.content().length()/4);
-        String id=UUID.randomUUID().toString();long now=System.currentTimeMillis();db.update("INSERT INTO agent_command(id,owner_username,kind,parameters_json,before_json,expected_revision,status,requires_confirmation,idempotency_key,created_at,expires_at) VALUES(?,?,'MEMORY_PATCH',?,?,?,'PREPARED',?,?,?,?)",id,owner,json.writeValueAsString(p),json.writeValueAsString(doc),doc.revision(),confirmation,request.idempotencyKey(),now,now+600000);return confirmation?get(owner,id):execute(owner,id);
+        String id=UUID.randomUUID().toString();long now=System.currentTimeMillis();db.update("INSERT INTO agent_command(id,owner_username,kind,parameters_json,before_json,expected_revision,status,requires_confirmation,idempotency_key,created_at,expires_at,session_id,request_id) VALUES(?,?,'MEMORY_PATCH',?,?,?,'PREPARED',?,?,?,?,?,?)",id,owner,json.writeValueAsString(p),json.writeValueAsString(doc),doc.revision(),confirmation,request.idempotencyKey(),now,now+600000,request.origin().sessionId(),request.origin().requestId());return confirmation?get(owner,id):execute(owner,id,true);
     });}
     private String patched(String before,JsonNode p){String replacement=p.path("newContent").asText("");String old=p.path("oldContent").asText("");return switch(p.path("operation").asText()){
         case "APPEND" -> {if(replacement.isBlank())throw AgentRepository.invalid("新增记忆不能为空。");yield before.isBlank()?replacement:before+"\n\n"+replacement;}
