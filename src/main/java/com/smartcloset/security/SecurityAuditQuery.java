@@ -37,7 +37,8 @@ public class SecurityAuditQuery {
     static { ACCOUNT_EVENT_CATEGORIES.values().forEach(KNOWN_ACCOUNT_EVENT_TYPES::addAll); }
 
     private final JdbcTemplate jdbc;
-    public SecurityAuditQuery(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    private final AuditKey names;
+    public SecurityAuditQuery(JdbcTemplate jdbc, AuditKey names) { this.jdbc = jdbc; this.names = names; }
 
     /** Default is the last 30 days ending today (business day); at most 366 days, like the other management feeds. */
     public static Range range(LocalDate from, LocalDate to) {
@@ -53,7 +54,7 @@ public class SecurityAuditQuery {
         var out = new LinkedHashMap<String, List<String>>();
         for (String category : CATEGORIES) out.put(category, switch (category) {
             case "ACCOUNT" -> List.of("PROFILE_UPDATED", "SESSIONS_REVOKED", "DEACTIVATED", "ADMIN_USER_CREATED", "ADMIN_USER_ENABLED", "ADMIN_USER_DISABLED",
-                    "ADMIN_ROLE_CHANGED", "ADMIN_PASSWORD_RESET", "ADMIN_SESSIONS_REVOKED", "ADMIN_QUOTA_CHANGED");
+                    "ADMIN_ROLE_CHANGED", "ADMIN_PASSWORD_RESET", "ADMIN_SESSIONS_REVOKED", "ADMIN_QUOTA_CHANGED", "AUDIT_EXPORTED");
             case "MANAGEMENT" -> List.of("(管理接口写操作，类型即操作名)");
             case "MODEL" -> List.of("MODEL_CALL", "MODEL_ATTEMPT");
             default -> ACCOUNT_EVENT_CATEGORIES.get(category);
@@ -104,7 +105,7 @@ public class SecurityAuditQuery {
         args.addAll(branch.args());
     }
 
-    private static Branch accountEvents(String category, String type, String user, Range range) {
+    private Branch accountEvents(String category, String type, String user, Range range) {
         if ("MANAGEMENT".equals(category) || "MODEL".equals(category)) return null;
         var where = new StringBuilder(" WHERE occurred_at_ms>=? AND occurred_at_ms<?");
         var args = new ArrayList<Object>(List.of(range.fromMs(), range.toMsExclusive()));
@@ -119,7 +120,7 @@ public class SecurityAuditQuery {
             }
         }
         if (type != null) { where.append(" AND action=?"); args.add(type); }
-        if (user != null) { where.append(" AND (username=? OR username=?)"); args.add(user); args.add(SecurityAudit.nameKey(user)); }
+        if (user != null) { where.append(" AND username IN (?,?,?)"); args.addAll(names.matchingKeys(user)); }
         return new Branch("SELECT id,occurred_at_ms t,'ACCOUNT_EVENT' source,action type,username subject,actor,CAST(NULL AS VARCHAR(16)) result,detail FROM account_event" + where, args);
     }
 
@@ -140,9 +141,9 @@ public class SecurityAuditQuery {
         var args = new ArrayList<Object>(List.of(range.fromMs(), range.toMsExclusive()));
         if (user != null) { where.append(" AND owner_username=?"); args.add(user); }
         return new Branch("SELECT id,created_at_ms t,'MODEL_USAGE' source,'MODEL_CALL' type,owner_username subject,owner_username actor,"
-                + "CASE WHEN input_tokens IS NULL AND output_tokens IS NULL THEN 'UNKNOWN' ELSE 'OK' END result,"
+                + "CASE WHEN status<>'OK' THEN status WHEN input_tokens IS NULL AND output_tokens IS NULL THEN 'UNKNOWN' ELSE 'OK' END result,"
                 + "'feature=' || feature || ',model=' || COALESCE(model,'') || ',inputTokens=' || COALESCE(CAST(input_tokens AS VARCHAR),'?')"
-                + " || ',outputTokens=' || COALESCE(CAST(output_tokens AS VARCHAR),'?') detail FROM model_usage" + where, args);
+                + " || ',outputTokens=' || COALESCE(CAST(output_tokens AS VARCHAR),'?') || COALESCE(',error=' || error_code,'') detail FROM model_usage" + where, args);
     }
 
     private static Branch attempts(String category, String type, String user, Range range) {
