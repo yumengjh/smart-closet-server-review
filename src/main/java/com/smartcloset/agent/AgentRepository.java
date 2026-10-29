@@ -96,6 +96,12 @@ public class AgentRepository {
         }
         return list;
     }
+    /** The context epoch of every message in a session, read in one query (the history used to ask once per message). */
+    public Map<String,Long> messageEpochs(String session) {
+        var out=new HashMap<String,Long>();
+        db.query("SELECT id,context_epoch FROM agent_message WHERE session_id=?",(r)->{out.put(r.getString(1),r.getLong(2));},session);
+        return out;
+    }
     public void begin(String owner,String id,String requestId,String text) {
         begin(owner,id,requestId,text,text);
     }
