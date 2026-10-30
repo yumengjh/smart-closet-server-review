@@ -36,7 +36,7 @@ public final class ClosetAccountCli {
             switch (command) {
                 case "create-user", "create-admin" -> {
                     String name = required(options, "username"), initial = required(options, "initial-password");
-                    validate(name, initial);
+                    ClosetAccountService.checkUsername(name); ClosetAccountService.checkPassword(initial);
                     if (jdbc.queryForObject("SELECT COUNT(*) FROM closet_user WHERE LOWER(username)=?", Integer.class, ClosetAccountService.usernameKey(name)) != 0)
                         throw new IllegalArgumentException("账号已存在（用户名不区分大小写）：" + name);
                     try {
@@ -47,7 +47,7 @@ public final class ClosetAccountCli {
                 }
                 case "reset-password" -> {
                     String name = required(options, "username"), initial = required(options, "initial-password");
-                    validate(name, initial);
+                    ClosetAccountService.checkPassword(initial);
                     if (count(jdbc, name) == 0) throw new IllegalArgumentException("账号不存在：" + name);
                     jdbc.update("UPDATE closet_user SET password_hash=?,must_change_password=1 WHERE username=?", encoder.encode(initial), name);
                     System.out.println("Password reset. Next login requires a password change: " + name);
@@ -107,10 +107,5 @@ public final class ClosetAccountCli {
     }
     private static int count(JdbcTemplate jdbc, String username) {
         return jdbc.queryForObject("SELECT COUNT(*) FROM closet_user WHERE username=?", Integer.class, username);
-    }
-    private static void validate(String username, String password) {
-        if (PresetOwner.reserved(username)) throw new IllegalArgumentException("该用户名为系统保留名称。");
-        if (!username.matches("[A-Za-z0-9_.-]{2,80}")) throw new IllegalArgumentException("用户名需为2到80位英文字母、数字、点、下划线或短横线。");
-        ClosetAccountService.checkPassword(password);
     }
 }

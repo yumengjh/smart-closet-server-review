@@ -42,4 +42,14 @@ class AccountRulesTest {
         assertTrue(encoder.matches("a".repeat(72), full));
         assertFalse(encoder.matches("a".repeat(73), full));
     }
+
+    @Test void newUsernamesCannotBeUrlDotSegments() {
+        for (String bad : java.util.List.of("..", "...", "a..b", "ab..", "..ab")) {
+            var e = assertThrows(IllegalArgumentException.class, () -> ClosetAccountService.checkUsername(bad), bad);
+            assertTrue(e.getMessage().contains("连续的点"), e.getMessage());
+        }
+        for (String good : java.util.List.of("a.b", "a.b.c", ".ab", "ab.", "a_b-c", "Alice")) ClosetAccountService.checkUsername(good);
+        assertThrows(IllegalArgumentException.class, () -> ClosetAccountService.checkUsername("a"));
+        assertThrows(IllegalArgumentException.class, () -> ClosetAccountService.checkUsername("__preset__"));
+    }
 }
