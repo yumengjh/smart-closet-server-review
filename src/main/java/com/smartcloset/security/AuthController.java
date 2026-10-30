@@ -35,10 +35,13 @@ public class AuthController {
     private final AccountEvents events;
     private final ClosetSessionRevoker sessions;
     private final SecurityAudit audit;
+    private final ClosetLoginSessions loginSessions;
     public AuthController(AuthenticationManager authentication, SecurityContextRepository contexts, ClosetAccountService accounts, PortableLoginService portableLinks,
-            LoginThrottle throttle, RegistrationService registrations, AccountEvents events, ClosetSessionRevoker sessions, SecurityAudit audit) {
+            LoginThrottle throttle, RegistrationService registrations, AccountEvents events, ClosetSessionRevoker sessions, SecurityAudit audit,
+            ClosetLoginSessions loginSessions) {
         this.authentication = authentication; this.contexts = contexts; this.accounts = accounts; this.portableLinks = portableLinks;
         this.throttle = throttle; this.registrations = registrations; this.events = events; this.sessions = sessions; this.audit = audit;
+        this.loginSessions = loginSessions;
     }
 
     @GetMapping("/csrf") public Map<String, String> csrf(CsrfToken token) { return Map.of("token", token.getToken()); }
@@ -93,6 +96,7 @@ public class AuthController {
         if (request.getSession(false) != null) request.getSession(false).invalidate();
         contexts.saveContext(context, request, response);
         request.getSession().setAttribute(ClosetSessionRevoker.DEVICE_ATTRIBUTE, ClosetSessionRevoker.device(request.getHeader("User-Agent")));
+        loginSessions.onLogin(auth, request, response);
         accounts.recordLogin(auth.getName());
         events.record(auth.getName(), auth.getName(), "LOGIN_SUCCEEDED", null);
         var user = accounts.find(auth.getName());
@@ -112,6 +116,7 @@ public class AuthController {
         servletRequest.getSession().setAttribute(PortableLoginService.SESSION_LINK, grant.id());
         servletRequest.getSession().setAttribute(ClosetSessionRevoker.DEVICE_ATTRIBUTE, ClosetSessionRevoker.device(servletRequest.getHeader("User-Agent")));
         contexts.saveContext(context, servletRequest, response);
+        loginSessions.onLogin(auth, servletRequest, response);
         events.record(owner, owner, "LOGIN_SUCCEEDED", "via=portable-link");
         return ResponseEntity.ok().header("Cache-Control", "no-store").body(new UserView(owner, account.role(), account.mustChangePassword(), true, accounts.displayName(owner)));
     }

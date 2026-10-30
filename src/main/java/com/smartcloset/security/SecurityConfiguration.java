@@ -124,9 +124,8 @@ public class SecurityConfiguration {
                         else { audit.accessDenied(request, auth, null); writeError(response, json, 403, "ACCESS_DENIED", "当前账号无权执行此操作。"); }
                     }))
             .securityContext(context -> context.securityContextRepository(contexts))
-            .sessionManagement(session -> session
-                    .maximumSessions(5)
-                    .maxSessionsPreventsLogin(false))
+            // The per-account session limit (5) is enforced by ClosetLoginSessions from the login controllers (issue #153);
+            // a maximumSessions() here would only run for framework-driven logins, which this application does not use.
             .sessionManagement(session -> session.sessionFixation(fixation -> fixation.migrateSession()))
             .formLogin(form -> form.disable())
             .httpBasic(basic -> basic.disable())
