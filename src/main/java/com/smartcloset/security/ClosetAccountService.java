@@ -37,11 +37,17 @@ public class ClosetAccountService {
         validate(username, rawPassword);
         if (!List.of("ADMIN", "USER").contains(role)) throw new IllegalArgumentException("role must be ADMIN or USER");
         if (taken(username)) throw new UsernameTakenException(username);
-        jdbc.update("INSERT INTO closet_user(username,password_hash,role,must_change_password,enabled,created_at_ms,display_name,registered_via,invite_id) VALUES(?,?,?,?,1,?,?,?,?)",
-                username, passwords.encode(rawPassword), role, mustChangePassword ? 1 : 0, System.currentTimeMillis(), normalizeDisplayName(displayName), registeredVia, inviteId);
+        // The pre-check only gives an early answer; the unique username_key index decides concurrent attempts (issue #152).
+        try {
+            jdbc.update("INSERT INTO closet_user(username,username_key,password_hash,role,must_change_password,enabled,created_at_ms,display_name,registered_via,invite_id) VALUES(?,?,?,?,?,1,?,?,?,?)",
+                    username, usernameKey(username), passwords.encode(rawPassword), role, mustChangePassword ? 1 : 0, System.currentTimeMillis(),
+                    normalizeDisplayName(displayName), registeredVia, inviteId);
+        } catch (org.springframework.dao.DuplicateKeyException e) { throw new UsernameTakenException(username); }
     }
+    /** Case-folded form stored in the unique {@code username_key} column. */
+    public static String usernameKey(String username) { return username.toLowerCase(java.util.Locale.ROOT); }
     public boolean taken(String username) {
-        return username != null && jdbc.queryForObject("SELECT COUNT(*) FROM closet_user WHERE LOWER(username)=?", Integer.class, username.toLowerCase(java.util.Locale.ROOT)) > 0;
+        return username != null && jdbc.queryForObject("SELECT COUNT(*) FROM closet_user WHERE LOWER(username)=?", Integer.class, usernameKey(username)) > 0;
     }
     public Profile profile(String username) {
         var rows = jdbc.query("SELECT username,display_name,role,enabled,must_change_password,created_at_ms,last_login_at_ms,registered_via,deactivated_at_ms FROM closet_user WHERE username=?",

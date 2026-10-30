@@ -37,9 +37,12 @@ public final class ClosetAccountCli {
                 case "create-user", "create-admin" -> {
                     String name = required(options, "username"), initial = required(options, "initial-password");
                     validate(name, initial);
-                    if (count(jdbc, name) != 0) throw new IllegalArgumentException("账号已存在：" + name);
-                    jdbc.update("INSERT INTO closet_user(username,password_hash,role,must_change_password,enabled,created_at_ms) VALUES(?,?,?,1,1,?)",
-                            name, encoder.encode(initial), command.equals("create-admin") ? "ADMIN" : "USER", System.currentTimeMillis());
+                    if (jdbc.queryForObject("SELECT COUNT(*) FROM closet_user WHERE LOWER(username)=?", Integer.class, ClosetAccountService.usernameKey(name)) != 0)
+                        throw new IllegalArgumentException("账号已存在（用户名不区分大小写）：" + name);
+                    try {
+                        jdbc.update("INSERT INTO closet_user(username,username_key,password_hash,role,must_change_password,enabled,created_at_ms) VALUES(?,?,?,?,1,1,?)",
+                                name, ClosetAccountService.usernameKey(name), encoder.encode(initial), command.equals("create-admin") ? "ADMIN" : "USER", System.currentTimeMillis());
+                    } catch (org.springframework.dao.DuplicateKeyException e) { throw new IllegalArgumentException("账号已存在（用户名不区分大小写）：" + name); }
                     System.out.println("Created " + command + " account: " + name + ". First login requires a password change.");
                 }
                 case "reset-password" -> {
