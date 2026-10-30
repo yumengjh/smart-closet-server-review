@@ -166,7 +166,17 @@ public class ClosetAccountService {
         if (PresetOwner.reserved(username)) throw new IllegalArgumentException("该用户名为系统保留名称。");
         if (username == null || !username.matches("[A-Za-z0-9_.-]{2,80}"))
             throw new IllegalArgumentException("用户名需为2到80位英文字母、数字、点、下划线或短横线。");
-        if (password == null || password.length() < 12 || password.length() > 200)
-            throw new IllegalArgumentException("密码长度需为12到200个字符。");
+        checkPassword(password);
+    }
+    public static final int PASSWORD_MIN_CHARS = 12, PASSWORD_MAX_BYTES = 72;
+    /**
+     * Issue #155: BCrypt only accepts 72 UTF-8 bytes, so that is the upper bound, counted the same way the encoder does;
+     * nothing is truncated silently. The lower bound counts characters (code points).
+     */
+    static void checkPassword(String password) {
+        if (password == null || password.codePointCount(0, password.length()) < PASSWORD_MIN_CHARS)
+            throw new IllegalArgumentException("密码至少需要 12 个字符。");
+        if (password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > PASSWORD_MAX_BYTES)
+            throw new IllegalArgumentException("密码不能超过 72 字节（英文、数字和符号各占 1 字节，汉字通常占 3 字节，表情符号占 4 字节）。");
     }
 }
