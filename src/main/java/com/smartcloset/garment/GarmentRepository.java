@@ -216,10 +216,6 @@ public class GarmentRepository {
         if (overrides.containsKey("canWearAlone")) values.put("canWearAlone", overrides.get("canWearAlone"));
         return values;
     }
-    public List<UUID> list(int page, int size) {
-        if (page < 1 || size < 1 || size > 50) throw ProcessingException.invalid("page 从 1 开始，size 为 1 到 50。");
-        return jdbc.query("SELECT id FROM garment ORDER BY created_at_ms DESC,id DESC LIMIT ? OFFSET ?", (r, n) -> UUID.fromString(r.getString(1)), size, (long)(page - 1) * size);
-    }
     /**
      * Display image paths of the garments among the ids, in one query; for cards that only need a picture. With an
      * owner only that owner's garments answer; null is for ids already taken from the owner's own inventory.

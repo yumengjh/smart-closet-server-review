@@ -38,7 +38,7 @@ public class GarmentController {
     @GetMapping("/recognition/schema") public Object schema() { return Map.of("version", RecognitionSchema.VERSION, "allowCustomValues", true,
         "fields", garments.metadataFields(ClosetIdentity.username()), "schema", schema.schema()); }
     @GetMapping("/garments") public Object list(@RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "12") int size) {
-        if (ClosetIdentity.administrator()) return garments.list(page, size).stream().map(garments::get).toList();
+        // Issue #131: administrators see only their own garments here too; cross-account views belong to /api/manage/v1 (userKey only).
         var active = garments.listCloset(ClosetIdentity.username(), "ACTIVE", "", "", "", "", page, size);
         var drafts = garments.listCloset(ClosetIdentity.username(), "DRAFT", "", "", "", "", page, size);
         return java.util.stream.Stream.concat(active.items().stream(), drafts.items().stream()).toList();
