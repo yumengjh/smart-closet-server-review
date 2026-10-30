@@ -56,7 +56,22 @@ public class SecurityConfiguration {
         });
         return repository;
     }
-    @Bean PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(12); }
+    /**
+     * BCrypt (cost 12). Issue #155: BCrypt only reads the first 72 UTF-8 bytes, and no stored password can be longer
+     * (ClosetAccountService.checkPassword), so a longer input never matches instead of matching by its prefix. The hash is
+     * still computed so the answer takes the same time.
+     */
+    @Bean PasswordEncoder passwordEncoder() {
+        var bcrypt = new BCryptPasswordEncoder(12);
+        return new PasswordEncoder() {
+            @Override public String encode(CharSequence raw) { return bcrypt.encode(raw); }
+            @Override public boolean matches(CharSequence raw, String encoded) {
+                boolean tooLong = raw != null && raw.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > ClosetAccountService.PASSWORD_MAX_BYTES;
+                return bcrypt.matches(raw, encoded) && !tooLong;
+            }
+            @Override public boolean upgradeEncoding(String encoded) { return bcrypt.upgradeEncoding(encoded); }
+        };
+    }
 
     @Bean AuthenticationProvider closetAuthenticationProvider(org.springframework.jdbc.core.JdbcTemplate jdbc, PasswordEncoder encoder) {
         var provider = new DaoAuthenticationProvider(name -> {
@@ -109,9 +124,8 @@ public class SecurityConfiguration {
                         else { audit.accessDenied(request, auth, null); writeError(response, json, 403, "ACCESS_DENIED", "当前账号无权执行此操作。"); }
                     }))
             .securityContext(context -> context.securityContextRepository(contexts))
-            .sessionManagement(session -> session
-                    .maximumSessions(5)
-                    .maxSessionsPreventsLogin(false))
+            // The per-account session limit (5) is enforced by ClosetLoginSessions from the login controllers (issue #153);
+            // a maximumSessions() here would only run for framework-driven logins, which this application does not use.
             .sessionManagement(session -> session.sessionFixation(fixation -> fixation.migrateSession()))
             .formLogin(form -> form.disable())
             .httpBasic(basic -> basic.disable())
