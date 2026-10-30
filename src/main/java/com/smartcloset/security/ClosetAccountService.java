@@ -107,6 +107,7 @@ public class ClosetAccountService {
     /** Disabling revokes portable links and every persisted session. Returns revoked sessions. */
     @Transactional
     public int setEnabled(String username, boolean enabled) {
+        if (!enabled) lockAdministrators();
         var account = find(username);
         if (account == null) throw new IllegalArgumentException("账号不存在：" + username);
         if (!enabled && account.enabled() && "ADMIN".equals(account.role()) && enabledAdmins() <= 1)
@@ -120,6 +121,7 @@ public class ClosetAccountService {
     @Transactional
     public int changeRole(String username, String role) {
         if (!List.of("ADMIN", "USER").contains(role)) throw new IllegalArgumentException("role must be ADMIN or USER");
+        lockAdministrators();
         var account = find(username);
         if (account == null) throw new IllegalArgumentException("账号不存在：" + username);
         if (account.role().equals(role)) return 0;
@@ -130,6 +132,14 @@ public class ClosetAccountService {
     public int revokeSessions(String username) {
         if (find(username) == null) throw new IllegalArgumentException("账号不存在：" + username);
         return sessions.revokeAll(username);
+    }
+    /**
+     * Issue #151: every path that can lower the number of enabled administrators takes this one row lock before counting,
+     * so two transactions demoting or disabling different administrators are serialised and the second sees the first's
+     * committed change. Held until the surrounding transaction ends.
+     */
+    private void lockAdministrators() {
+        jdbc.queryForObject("SELECT lock_key FROM closet_account_lock WHERE lock_key='ENABLED_ADMINS' FOR UPDATE", String.class);
     }
     private int enabledAdmins() {
         return jdbc.queryForObject("SELECT COUNT(*) FROM closet_user WHERE role='ADMIN' AND enabled=1", Integer.class);
