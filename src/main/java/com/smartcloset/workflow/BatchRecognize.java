@@ -6,6 +6,7 @@ import com.smartcloset.security.ClosetOwnership;
 import java.util.*;
 import java.util.concurrent.*;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -29,9 +30,10 @@ public class BatchRecognize {
 
     private static final class Run {
         final String id = UUID.randomUUID().toString(), owner; final long createdAtMs = System.currentTimeMillis(); final int total;
+        final Set<UUID> request;
         final List<String> jobIds = new CopyOnWriteArrayList<>(); final List<Failure> failures = new CopyOnWriteArrayList<>();
         volatile int submitted; volatile boolean finished;
-        Run(String owner, int total) { this.owner = owner; this.total = total; }
+        Run(String owner, List<UUID> ids) { this.owner = owner; this.total = ids.size(); this.request = Set.copyOf(ids); }
     }
 
     private final WorkflowService workflows;
@@ -51,27 +53,52 @@ public class BatchRecognize {
         var ids = new ArrayList<>(new LinkedHashSet<>(garmentIds));
         if (ids.size() > MAX) throw ProcessingException.invalid("一次最多重新识别 " + MAX + " 件。");
         String keyed = owner + ":" + key;
-        var existing = key == null ? null : byKey.get(keyed);
-        if (existing != null && runs.containsKey(existing)) return view(runs.get(existing));
-        var run = new Run(owner, ids.size());
-        var checked = new ArrayList<UUID>();
-        for (UUID id : ids) {
-            try { ownership.garment(id); checked.add(id); } catch (ProcessingException e) { run.failures.add(new Failure(id.toString(), "没有找到这件衣物")); }
+        var run = new Run(owner, ids);
+        runs.put(run.id, run);
+        // Issue #170: claim the key atomically before any other work, so concurrent requests with one key share one batch.
+        if (key != null) while (true) {
+            String prior = byKey.putIfAbsent(keyed, run.id);
+            if (prior == null) break;
+            var existing = runs.get(prior);
+            if (existing != null) {
+                runs.remove(run.id);
+                if (!existing.request.equals(run.request))
+                    throw new ProcessingException(HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT", "这个幂等标识已用于另一批衣物，请刷新后重试。");
+                return view(existing);
+            }
+            if (byKey.replace(keyed, prior, run.id)) break; // the earlier batch was pruned
         }
-        runs.put(run.id, run); if (key != null) byKey.put(keyed, run.id);
-        prune(owner);
-        SecurityContext context = SecurityContextHolder.createEmptyContext();
-        context.setAuthentication(SecurityContextHolder.getContext().getAuthentication());
-        worker.execute(() -> submitAll(run, checked, context));
+        try {
+            var checked = new ArrayList<UUID>();
+            for (UUID id : ids) {
+                try { ownership.garment(id); checked.add(id); } catch (ProcessingException e) { run.failures.add(new Failure(id.toString(), "没有找到这件衣物")); }
+            }
+            prune(owner);
+            SecurityContext context = SecurityContextHolder.createEmptyContext();
+            context.setAuthentication(SecurityContextHolder.getContext().getAuthentication());
+            worker.execute(() -> submitAll(run, key, checked, context));
+        } catch (RuntimeException e) {
+            runs.remove(run.id); if (key != null) byKey.remove(keyed, run.id);
+            throw e;
+        }
         return view(run);
     }
 
-    private void submitAll(Run run, List<UUID> ids, SecurityContext context) {
+    /**
+     * Second layer of deduplication: with a batch key, each garment's recognition request key is derived from the account,
+     * the batch key and the garment, so a repeat of the same batch (even after a restart forgot it) returns the same task.
+     */
+    static UUID requestKey(String owner, UUID batchKey, UUID garmentId) {
+        if (batchKey == null) return UUID.randomUUID();
+        return UUID.nameUUIDFromBytes(("batch-recognize:" + owner + ":" + batchKey + ":" + garmentId).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private void submitAll(Run run, UUID key, List<UUID> ids, SecurityContext context) {
         SecurityContextHolder.setContext(context);
         try {
             for (UUID id : ids) {
                 try {
-                    var job = workflows.rerun(id, UUID.randomUUID(), new Workflow.RerunRequest(List.of(Workflow.Step.recognize(null))));
+                    var job = workflows.rerun(id, requestKey(run.owner, key, id), new Workflow.RerunRequest(List.of(Workflow.Step.recognize(null))));
                     run.jobIds.add(job.id().toString()); run.submitted++;
                 } catch (ProcessingException e) {
                     run.failures.add(new Failure(id.toString(), e.getMessage()));

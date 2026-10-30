@@ -67,6 +67,49 @@ class BatchRecognizeTest {
         verify(workflows, times(1)).rerun(any(), any(), any());
     }
 
+    /** Issue #170: concurrent requests with one key make one batch and one recognition per garment. */
+    @Test void concurrentRequestsWithOneKeyShareOneBatch() throws Exception {
+        var key = UUID.randomUUID(); var a = UUID.randomUUID(); var j = job(UUID.randomUUID());
+        when(workflows.rerun(any(), any(), any())).thenReturn(j);
+        when(db.queryForList(anyString(), eq(String.class), any(Object[].class))).thenReturn(List.of());
+        // Both requests reach the ownership check together; before the fix both then created a batch.
+        var barrier = new java.util.concurrent.CyclicBarrier(2);
+        doAnswer(inv -> { try { barrier.await(300, TimeUnit.MILLISECONDS); } catch (Exception ignored) { } return null; }).when(ownership).garment(any());
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Callable<BatchRecognize.View> call = () -> {
+                SecurityContextHolder.getContext().setAuthentication(auth); start.await();
+                try { return batches.start(key, List.of(a)); } finally { SecurityContextHolder.clearContext(); }
+            };
+            var f1 = pool.submit(call); var f2 = pool.submit(call);
+            start.countDown();
+            String id = f1.get(5, TimeUnit.SECONDS).id();
+            assertEquals(id, f2.get(5, TimeUnit.SECONDS).id());
+            finished(id);
+        } finally { pool.shutdownNow(); }
+        var keys = org.mockito.ArgumentCaptor.forClass(UUID.class);
+        verify(workflows, times(1)).rerun(eq(a), keys.capture(), any());
+        assertEquals(BatchRecognize.requestKey("mia", key, a), keys.getValue(), "downstream key is derived, not random");
+        assertEquals(1, batches.recent().size());
+    }
+
+    @Test void oneKeyForDifferentGarmentsIsAConflictAndOtherAccountsAreIndependent() throws Exception {
+        var key = UUID.randomUUID(); var a = UUID.randomUUID(); var b = UUID.randomUUID(); var j = job(UUID.randomUUID());
+        when(workflows.rerun(any(), any(), any())).thenReturn(j);
+        when(db.queryForList(anyString(), eq(String.class), any(Object[].class))).thenReturn(List.of());
+        var first = batches.start(key, List.of(a, b));
+        assertEquals(first.id(), batches.start(key, List.of(b, a)).id(), "same garments in another order are the same request");
+        var conflict = assertThrows(ProcessingException.class, () -> batches.start(key, List.of(a)));
+        assertEquals(HttpStatus.CONFLICT, conflict.status());
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken("noah", "x", List.of()));
+        var other = batches.start(key, List.of(a));
+        assertNotEquals(first.id(), other.id());
+        finished(other.id());
+        assertNotEquals(BatchRecognize.requestKey("mia", key, a), BatchRecognize.requestKey("noah", key, a));
+    }
+
     @Test void limitsAndOwnership() {
         assertThrows(ProcessingException.class, () -> batches.start(UUID.randomUUID(), List.of()));
         assertThrows(ProcessingException.class, () -> batches.start(UUID.randomUUID(), Collections.nCopies(BatchRecognize.MAX + 1, 0).stream().map(x -> UUID.randomUUID()).toList()));
