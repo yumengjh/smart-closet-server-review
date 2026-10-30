@@ -41,7 +41,7 @@ public class SecurityConfiguration {
         cors.setAllowedOrigins(properties.allowedOrigins());
         cors.setAllowCredentials(true);
         cors.setAllowedMethods(List.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        cors.setAllowedHeaders(List.of("Content-Type", "X-XSRF-TOKEN", "Idempotency-Key", "X-Upload-Owner", "Accept"));
+        cors.setAllowedHeaders(List.of("Content-Type", "X-XSRF-TOKEN", "Idempotency-Key", "X-Upload-Owner", "X-Closet-Account", "Accept"));
         cors.setExposedHeaders(List.of("Location", "Retry-After"));
         cors.setMaxAge(600L);
         source.registerCorsConfiguration("/api/**", cors);
@@ -157,6 +157,8 @@ public class SecurityConfiguration {
             }
         }, org.springframework.web.filter.CorsFilter.class);
         http.addFilterAfter(new PortableLoginFilter(portableLinks, audit), org.springframework.web.filter.CorsFilter.class);
+        // Issue #160: runs once the session (and any portable grant) is settled, before CSRF and the route rules.
+        http.addFilterAfter(new ExpectedAccountFilter(), PortableLoginFilter.class);
         return http.build();
     }
 

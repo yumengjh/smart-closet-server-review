@@ -102,6 +102,25 @@ class ClosetCorsApiTest {
         var expired = send(request("/api/auth/me").GET()); assertEquals(401, expired.statusCode()); cors(expired);
     }
 
+    @Test void aStaleTabCannotWriteAsTheAccountSignedInElsewhere() throws Exception {
+        var preflight = send(request("/api/me/wearer-profile").header("Access-Control-Request-Method", "PUT")
+                .header("Access-Control-Request-Headers", "content-type,x-closet-account,x-xsrf-token").method("OPTIONS", HttpRequest.BodyPublishers.noBody()));
+        assertEquals(200, preflight.statusCode(), preflight.body()); cors(preflight);
+        assertTrue(preflight.headers().firstValue("access-control-allow-headers").orElseThrow().toLowerCase().contains("x-closet-account"));
+        String user = "stale-" + UUID.randomUUID().toString().substring(0, 8);
+        accounts.create(user, "InitialPassword123!", "USER");
+        assertEquals(200, post("/api/auth/login", Map.of("username", user, "password", "InitialPassword123!"), true).statusCode());
+        String token = json.readTree(send(request("/api/auth/csrf").GET()).body()).path("token").asText();
+        // The tab was loaded as "someone-else"; the shared cookie now belongs to `user`, so the server refuses before running anything.
+        var stale = send(request("/api/auth/password").header("Content-Type", "application/json").header("X-XSRF-TOKEN", token).header("X-Closet-Account", "someone-else")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"currentPassword\":\"\",\"newPassword\":\"ChangedPassword456!\"}")));
+        assertEquals(409, stale.statusCode(), stale.body()); cors(stale); assertTrue(stale.body().contains("ACCOUNT_MISMATCH"));
+        assertTrue(accounts.mustChange(user), "the refused request must not have changed the password");
+        var current = send(request("/api/auth/password").header("Content-Type", "application/json").header("X-XSRF-TOKEN", token).header("X-Closet-Account", user)
+                .POST(HttpRequest.BodyPublishers.ofString("{\"currentPassword\":\"\",\"newPassword\":\"ChangedPassword456!\"}")));
+        assertEquals(204, current.statusCode(), current.body());
+    }
+
     @Test void revokedPortableSessionsStillReturnReadableCrossOrigin401() throws Exception {
         String user = "revoke-" + UUID.randomUUID().toString().substring(0, 8);
         accounts.create(user, "ChangedPassword456!", "USER");
