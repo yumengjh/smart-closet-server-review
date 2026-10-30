@@ -13,6 +13,8 @@
     <javacpp.version>1.5.14</javacpp.version>
     <native.platform>linux-x86_64</native.platform>
     <mybatis-plus.version>3.5.17</mybatis-plus.version>
+    <!-- #165: Jackson 3.1.5 数字正则二次回溯（GHSA-p6pp-m3f8-5c89），升级到 3.1.8；Boot 自带版本更高后可删除此行。 -->
+    <jackson-bom.version>3.1.8</jackson-bom.version>
     <!-- 1.24+ ships no macOS x64 library; the portable macos-x64 package builds with -Donnxruntime.version=1.23.2. -->
     <onnxruntime.version>1.30.0</onnxruntime.version>
   </properties>
