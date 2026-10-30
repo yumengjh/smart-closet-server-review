@@ -35,6 +35,15 @@ public class OutfitRepository {
     private record AssetRow(String owner, String status, String displayAssetId, long garmentRevision,
                             String jobId, String fileName, int width, int height, String kind) {}
 
+    /**
+     * A scene element may use an image of the user's own workflow, or the read-only shared image of a preset the user imported
+     * (#166: imported copies have no workflow of their own). Never any other user's image or a preset that was not imported.
+     */
+    private static final String ASSET_SQL = "SELECT g.owner_username,g.closet_status,g.display_asset_id,g.revision,j.id,a.file_name,a.width,a.height,a.kind "
+            + "FROM garment g JOIN image_asset a ON a.id=? JOIN workflow_job j ON j.id=a.job_id "
+            + "WHERE g.id=? AND g.owner_username=? AND (j.garment_id=g.id OR (g.preset_id IS NOT NULL AND j.owner_username='" + com.smartcloset.security.PresetOwner.USERNAME + "' "
+            + "AND a.id IN (g.source_asset_id,g.display_asset_id,(SELECT p.display_asset_id FROM preset_garment p WHERE p.id=g.preset_id))))";
+
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final TransactionTemplate tx;
@@ -138,12 +147,10 @@ public class OutfitRepository {
                         item.cropX(), item.cropY(), item.cropWidth(), item.cropHeight(), item.elementId(), "PERSON_PART", part.id(), part.version(), Boolean.TRUE.equals(item.flipX()), Boolean.TRUE.equals(item.freeStretch())));
                 continue;
             }
-            AssetRow asset = jdbc.query("SELECT g.owner_username,g.closet_status,g.display_asset_id,g.revision,j.id,a.file_name,a.width,a.height,a.kind "
-                            + "FROM garment g JOIN workflow_job j ON j.garment_id=g.id JOIN image_asset a ON a.job_id=j.id "
-                            + "WHERE g.id=? AND a.id=? AND g.owner_username=?",
+            AssetRow asset = jdbc.query(ASSET_SQL,
                     (rs, n) -> new AssetRow(rs.getString(1), rs.getString(2), rs.getString(3), rs.getLong(4),
                             rs.getString(5), rs.getString(6), rs.getInt(7), rs.getInt(8), rs.getString(9)),
-                    item.garmentId().toString(), item.assetId().toString(), owner).stream().findFirst()
+                    item.assetId().toString(), item.garmentId().toString(), owner).stream().findFirst()
                     .orElseThrow(() -> new ProcessingException(HttpStatus.NOT_FOUND, "OUTFIT_ASSET_NOT_FOUND", "搭配中的衣物图片已不可用，请重新选择。"));
             if (!"ACTIVE".equals(asset.status())) throw new ProcessingException(HttpStatus.CONFLICT, "OUTFIT_GARMENT_NOT_ACTIVE", "只能把已入柜的衣物加入搭配。");
             String assetUrl = "/api/workflows/" + asset.jobId() + "/files/" + asset.fileName();
@@ -166,12 +173,10 @@ public class OutfitRepository {
                         item.cropX(), item.cropY(), item.cropWidth(), item.cropHeight(), item.elementId(), "PERSON_PART", part.id(), part.version(), Boolean.TRUE.equals(item.flipX()), Boolean.TRUE.equals(item.freeStretch())));
                 continue;
             }
-            AssetRow current = jdbc.query("SELECT g.owner_username,g.closet_status,g.display_asset_id,g.revision,j.id,a.file_name,a.width,a.height,a.kind "
-                            + "FROM garment g JOIN workflow_job j ON j.garment_id=g.id JOIN image_asset a ON a.job_id=j.id "
-                            + "WHERE g.id=? AND a.id=? AND g.owner_username=?",
+            AssetRow current = jdbc.query(ASSET_SQL,
                     (rs, n) -> new AssetRow(rs.getString(1), rs.getString(2), rs.getString(3), rs.getLong(4),
                             rs.getString(5), rs.getString(6), rs.getInt(7), rs.getInt(8), rs.getString(9)),
-                    item.garmentId().toString(), item.assetId().toString(), owner).stream().findFirst()
+                    item.assetId().toString(), item.garmentId().toString(), owner).stream().findFirst()
                     .orElseThrow(() -> new ProcessingException(HttpStatus.NOT_FOUND, "OUTFIT_ASSET_NOT_FOUND", "搭配中的衣物图片已不可用，请重新选择。"));
             result.add(new Item(item.garmentId(), item.assetId(), item.role(), item.x(), item.y(), item.width(), item.height(),
                     item.rotation(), item.zIndex(), item.garmentLabel(), item.garmentRevision(), item.assetUrl(),
