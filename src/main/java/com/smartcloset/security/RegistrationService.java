@@ -109,7 +109,7 @@ public class RegistrationService {
     /**
      * Site-wide daily cap on self registrations (issue #129), counted from closet_user (registered_via OPEN or INVITE, created
      * since today's midnight in Asia/Shanghai) so a restart or a second instance sees the same number. The REGISTRATION_DAY
-     * lock row (V45) is held until the registering transaction commits, so concurrent requests cannot all pass the check.
+     * lock row (V46) is held until the registering transaction commits, so concurrent requests cannot all pass the check.
      * Accounts created by administrators are not counted. The answer names no account.
      */
     private void checkDailyLimit() {
