@@ -137,7 +137,7 @@ public class AgentRepository {
             return charge?day:null;
         });
     }
-    /** Gives one charge back (Issue #120): the turn failed or was stopped, so it must not eat the day's quota. */
+    /** Gives one charge back (Issue #120): only a failed turn is refunded; a stopped turn keeps its charge (Issue #122). */
     public void refund(String owner,LocalDate day) {
         if(day==null)return;
         db.update("UPDATE agent_daily_quota SET used=used-1 WHERE owner_username=? AND quota_date=? AND used>0",owner,java.sql.Date.valueOf(day));
