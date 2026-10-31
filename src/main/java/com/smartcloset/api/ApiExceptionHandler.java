@@ -21,7 +21,8 @@ public class ApiExceptionHandler {
     @ExceptionHandler(ProcessingException.class)
     public ResponseEntity<ErrorBody> processing(ProcessingException e) {
         var response = ResponseEntity.status(e.status());
-        if (e.status() == HttpStatus.TOO_MANY_REQUESTS) response.header("Retry-After", "3");
+        if (e.status() == HttpStatus.TOO_MANY_REQUESTS)
+            response.header("Retry-After", e.retryAfterMillis() > 0 ? Long.toString((e.retryAfterMillis() + 999) / 1000) : "3");
         return response.body(new ErrorBody(e.code(), e.getMessage()));
     }
     @ExceptionHandler(MaxUploadSizeExceededException.class)

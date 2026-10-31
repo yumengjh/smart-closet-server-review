@@ -18,6 +18,7 @@ public class AgentRepository {
     public record Memory(String id, String content, String category, long createdAt, long updatedAt) {}
     public record Proposal(String id, String kind, JsonNode payload, JsonNode context, boolean consumed) {}
     @org.springframework.beans.factory.annotation.Autowired private AgentMemoryDocuments documents;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private com.smartcloset.security.ResourceLimits resourceLimits;
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final TransactionTemplate tx;
@@ -119,6 +120,8 @@ public class AgentRepository {
         return tx.execute(t->{
             db.queryForObject("SELECT username FROM closet_user WHERE username=? FOR UPDATE",String.class,owner);
             assertIdle(owner,id);
+            // Issue #128: replies running in the account's other conversations; the account row lock above serializes the check.
+            if(resourceLimits!=null) resourceLimits.checkAgentRuns(owner,id,System.currentTimeMillis()-config.timeoutSeconds()*1000L-10000);
             if(db.queryForObject("SELECT COUNT(*) FROM agent_message WHERE id=?",Integer.class,requestId)>0)
                 throw new ProcessingException(HttpStatus.CONFLICT,"AGENT_ALREADY_SUBMITTED","这条消息已经提交，请查看会话结果，不要重复扣费。");
             LocalDate day=LocalDate.now(ZoneId.of("Asia/Shanghai"));

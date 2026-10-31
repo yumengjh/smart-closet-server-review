@@ -31,7 +31,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 @Configuration
 @org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity
-@EnableConfigurationProperties({ClosetCorsProperties.class, AccountProperties.class})
+@EnableConfigurationProperties({ClosetCorsProperties.class, AccountProperties.class, ResourceLimitProperties.class})
 public class SecurityConfiguration {
     @Bean CorsConfigurationSource corsConfigurationSource(ClosetCorsProperties properties) {
         var source = new UrlBasedCorsConfigurationSource();
@@ -98,6 +98,7 @@ public class SecurityConfiguration {
     @Bean SecurityFilterChain closetSecurity(HttpSecurity http, ClosetAccountService accounts,
             SecurityContextRepository contexts, PortableLoginService portableLinks, tools.jackson.databind.ObjectMapper json,
             CorsConfigurationSource corsConfigurationSource, CookieCsrfTokenRepository csrfTokenRepository, SecurityAudit audit,
+            ResourceLimitProperties limits,
             @Value("${closet.account.session-absolute-lifetime:30d}") java.time.Duration absoluteLifetime) throws Exception {
         org.springframework.security.authorization.AuthorizationManager<org.springframework.security.web.access.intercept.RequestAuthorizationContext> passwordSettled =
                 (authentication, context) -> {
@@ -159,6 +160,9 @@ public class SecurityConfiguration {
                 chain.doFilter(request, response);
             }
         }, org.springframework.web.filter.CorsFilter.class);
+        // Issue #128: body ceiling before CSRF, login and controllers parse anything; after CORS so the 413 is readable cross-origin.
+        http.addFilterAfter(new RequestBodyLimitFilter(limits.maxBodySize().toBytes(), limits.authMaxBodySize().toBytes()),
+                org.springframework.web.filter.CorsFilter.class);
         http.addFilterAfter(new PortableLoginFilter(portableLinks, audit), org.springframework.web.filter.CorsFilter.class);
         // Issue #160: runs once the session (and any portable grant) is settled, before CSRF and the route rules.
         http.addFilterAfter(new ExpectedAccountFilter(), PortableLoginFilter.class);
