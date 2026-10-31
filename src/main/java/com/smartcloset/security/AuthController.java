@@ -51,7 +51,7 @@ public class AuthController {
         String address = request.getRemoteAddr();
         long wait = throttle.reserveLogin(credentials.username(), address);
         if (wait > 0) {
-            audit.loginLocked(credentials.username(), lockScope(credentials.username()));
+            audit.loginLocked(credentials.username(), throttle.lockScope(credentials.username(), address));
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header("Retry-After", Long.toString(wait))
                 .body(Map.of("code", "LOGIN_THROTTLED", "message", "登录失败次数过多，请 " + Math.max(1, (wait + 59) / 60) + " 分钟后再试。"));
         }
@@ -62,12 +62,10 @@ public class AuthController {
         } catch (AuthenticationException e) {
             audit.loginFailed(credentials.username());
             // The failure just booked may have been the one that reaches the limit: show the lock at the moment it engages.
-            if (throttle.loginRetryAfter(credentials.username(), address) > 0) audit.loginLocked(credentials.username(), lockScope(credentials.username()));
+            if (throttle.loginRetryAfter(credentials.username(), address) > 0) audit.loginLocked(credentials.username(), throttle.lockScope(credentials.username(), address));
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("code", "BAD_CREDENTIALS", "message", "账号或密码不正确。"));
         }
     }
-
-    private String lockScope(String username) { return throttle.userLock(username).locked() ? "ACCOUNT" : "ADDRESS"; }
 
     @GetMapping("/registration") public Map<String, String> registration() { return Map.of("mode", registrations.mode().name()); }
 

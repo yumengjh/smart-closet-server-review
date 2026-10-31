@@ -70,6 +70,15 @@ public class AuditKey {
         } catch (GeneralSecurityException e) { throw new IllegalStateException(e); }
     }
 
+    /** 32 hex digits of HMAC-SHA256(key, "login-throttle:" + value): the stored form of throttle subjects (names, addresses). */
+    public String throttleKey(String value) {
+        try {
+            var mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
+            return HexFormat.of().formatHex(mac.doFinal(("login-throttle:" + value).getBytes(StandardCharsets.UTF_8))).substring(0, 32);
+        } catch (GeneralSecurityException e) { throw new IllegalStateException(e); }
+    }
+
     /** Pre-key format (plain SHA-256), only used to find events written before the key existed. */
     static String legacyNameKey(String username) {
         try {
