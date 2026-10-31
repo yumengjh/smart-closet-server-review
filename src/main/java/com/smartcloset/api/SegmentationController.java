@@ -22,10 +22,9 @@ public class SegmentationController {
     private final com.smartcloset.storage.StoredMedia media;
     public SegmentationController(SegmentationService service, U2NetEngine u2net, ClosetOwnership ownership, com.smartcloset.storage.StoredMedia media) { this.media = media; this.service = service; this.u2net = u2net; this.ownership = ownership; }
 
-    // Version and commit are baked into the image by CI (Dockerfile ARG); a local build reports "dev".
-    private static final Map<String, String> HEALTH = Map.of("status", "UP",
-            "version", Objects.requireNonNullElse(System.getenv("CLOSET_VERSION"), "dev"),
-            "commit", Objects.requireNonNullElse(System.getenv("CLOSET_COMMIT"), ""));
+    // Anonymous liveness only (#192): version and commit are served by the signed management interface
+    // (GET /api/manage/v1/ops/status → app.buildVersion / app.commit), never here.
+    private static final Map<String, String> HEALTH = Map.of("status", "UP");
 
     @GetMapping("/health")
     public Map<String, String> health() { return HEALTH; }
