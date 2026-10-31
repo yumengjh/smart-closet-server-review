@@ -80,6 +80,12 @@ public class AuthController {
         try { registered = registrations.register(body.username(), body.password(), body.displayName(), body.inviteCode()); }
         catch (com.smartcloset.image.ProcessingException e) {
             if ("INVITE_INVALID".equals(e.code())) audit.inviteRejected(body.username(), e.code());
+            // Site-wide daily cap (issue #129): tell the client to come back after midnight (Asia/Shanghai).
+            if (RegistrationService.DAILY_LIMIT_CODE.equals(e.code())) {
+                long untilMidnight = (QuotaPolicy.today().plusDays(1).atStartOfDay(QuotaPolicy.ZONE).toInstant().toEpochMilli() - System.currentTimeMillis() + 999) / 1000;
+                return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header("Retry-After", Long.toString(Math.max(1, untilMidnight)))
+                        .body(Map.of("code", e.code(), "message", e.getMessage()));
+            }
             throw e;
         }
         events.record(registered.username(), registered.username(), "REGISTERED", "via=" + registered.registeredVia());
