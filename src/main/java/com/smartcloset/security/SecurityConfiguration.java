@@ -113,8 +113,11 @@ public class SecurityConfiguration {
             .headers(headers -> headers.referrerPolicy(policy -> policy.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER)))
             .csrf(csrf -> csrf.csrfTokenRepository(csrfTokenRepository).ignoringRequestMatchers("/api/agent/internal/tool", "/api/agent/internal/permits"))
             .exceptionHandling(errors -> errors
-                    .authenticationEntryPoint((request, response, error) -> writeError(response, json, 401,
-                            "AUTHENTICATION_REQUIRED", "登录已失效，请重新登录。"))
+                    // Issue #175: a session signed out by the per-account limit says so; nothing about the other devices.
+                    .authenticationEntryPoint((request, response, error) -> {
+                        if (ClosetLoginSessions.evicted(request)) writeError(response, json, 401, "SESSION_EVICTED", "该账号已在其他设备登录，本设备已退出，请重新登录。");
+                        else writeError(response, json, 401, "AUTHENTICATION_REQUIRED", "登录已失效，请重新登录。");
+                    })
                     .accessDeniedHandler((request, response, error) -> {
                         var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
                         var account = signedIn(auth) ? accounts.find(auth.getName()) : null;
