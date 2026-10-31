@@ -34,9 +34,16 @@ public class RegistrationService {
     private final JdbcTemplate jdbc;
     private final ClosetAccountService accounts;
     private final AccountProperties properties;
+    private final int registerDailyLimit;
 
     public RegistrationService(JdbcTemplate jdbc, ClosetAccountService accounts, AccountProperties properties) {
-        this.jdbc = jdbc; this.accounts = accounts; this.properties = properties;
+        this(jdbc, accounts, properties, 0);
+    }
+    /** {@code registerDailyLimit} caps self registrations per day (Asia/Shanghai) across the whole site; 0 or less = no cap (issue #129). */
+    @org.springframework.beans.factory.annotation.Autowired
+    public RegistrationService(JdbcTemplate jdbc, ClosetAccountService accounts, AccountProperties properties,
+            @org.springframework.beans.factory.annotation.Value("${closet.account.register-daily-limit:0}") int registerDailyLimit) {
+        this.jdbc = jdbc; this.accounts = accounts; this.properties = properties; this.registerDailyLimit = registerDailyLimit;
     }
 
     /** The administrator override when present, else the deployment configuration (CLOSET_REGISTRATION). */
@@ -77,6 +84,7 @@ public class RegistrationService {
         boolean hasCode = inviteCode != null && !inviteCode.isBlank();
         if (mode == AccountProperties.Registration.INVITE && !hasCode)
             throw new ProcessingException(HttpStatus.BAD_REQUEST, "INVITE_REQUIRED", "注册需要邀请码。");
+        checkDailyLimit();
         try { ClosetAccountService.normalizeDisplayName(displayName); }
         catch (IllegalArgumentException e) { throw invalid(e.getMessage()); }
         String inviteId = null;
@@ -94,6 +102,29 @@ public class RegistrationService {
         catch (ClosetAccountService.UsernameTakenException e) { throw taken(); }
         catch (IllegalArgumentException e) { throw invalid(e.getMessage()); }
         return new Registered(username, via, inviteId);
+    }
+
+    static final String DAILY_LIMIT_CODE = "REGISTRATION_DAILY_LIMIT";
+
+    /**
+     * Site-wide daily cap on self registrations (issue #129), counted from closet_user (registered_via OPEN or INVITE, created
+     * since today's midnight in Asia/Shanghai) so a restart or a second instance sees the same number. The REGISTRATION_DAY
+     * lock row (V46) is held until the registering transaction commits, so concurrent requests cannot all pass the check.
+     * Accounts created by administrators are not counted. The answer names no account.
+     */
+    private void checkDailyLimit() {
+        if (registerDailyLimit <= 0) return;
+        jdbc.queryForObject("SELECT lock_key FROM closet_account_lock WHERE lock_key='REGISTRATION_DAY' FOR UPDATE", String.class);
+        if (selfRegisteredToday() >= registerDailyLimit) {
+            org.slf4j.LoggerFactory.getLogger(RegistrationService.class).warn("Daily self registration limit reached");
+            throw new ProcessingException(HttpStatus.TOO_MANY_REQUESTS, DAILY_LIMIT_CODE, "今天的注册名额已满，请明天再试。");
+        }
+    }
+
+    /** Self registrations (OPEN or INVITE) created since today's midnight, Asia/Shanghai. */
+    public int selfRegisteredToday() {
+        long start = QuotaPolicy.today().atStartOfDay(QuotaPolicy.ZONE).toInstant().toEpochMilli();
+        return jdbc.queryForObject("SELECT COUNT(*) FROM closet_user WHERE registered_via IN ('OPEN','INVITE') AND created_at_ms>=?", Integer.class, start);
     }
 
     @Transactional

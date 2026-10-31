@@ -18,11 +18,40 @@ public class QuotaPolicy {
 
     private final JdbcTemplate jdbc;
     private final AgentProperties agent;
-    public QuotaPolicy(JdbcTemplate jdbc, AgentProperties agent) { this.jdbc = jdbc; this.agent = agent; }
+    private final int newAccountHours, newAccountImageLimit, newAccountAgentLimit;
+    public QuotaPolicy(JdbcTemplate jdbc, AgentProperties agent) { this(jdbc, agent, 0, 0, 0); }
+    /**
+     * New-account limits (issue #129): for {@code newAccountHours} after a self registration (OPEN or INVITE) the default
+     * daily limits are lowered to the new-account values (never raised). An administrator's per-user override still wins.
+     * {@code newAccountHours} of 0 or less turns this off and the defaults apply exactly as before.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public QuotaPolicy(JdbcTemplate jdbc, AgentProperties agent,
+            @org.springframework.beans.factory.annotation.Value("${closet.account.new-account.hours:0}") int newAccountHours,
+            @org.springframework.beans.factory.annotation.Value("${closet.account.new-account.image-daily-limit:5}") int newAccountImageLimit,
+            @org.springframework.beans.factory.annotation.Value("${closet.account.new-account.agent-daily-limit:10}") int newAccountAgentLimit) {
+        this.jdbc = jdbc; this.agent = agent; this.newAccountHours = newAccountHours;
+        this.newAccountImageLimit = Math.max(0, newAccountImageLimit); this.newAccountAgentLimit = Math.max(0, newAccountAgentLimit);
+    }
 
     public static LocalDate today() { return LocalDate.now(ZONE); }
-    public int imageDailyLimit(String owner) { var o = overrides(owner).imageDailyLimit(); return o == null ? DEFAULT_IMAGE_DAILY_LIMIT : o; }
-    public int agentDailyLimit(String owner) { var o = overrides(owner).agentDailyLimit(); return o == null ? agent.dailyLimit() : o; }
+    public int imageDailyLimit(String owner) { var o = overrides(owner).imageDailyLimit(); return o == null ? defaultImageLimit(owner) : o; }
+    public int agentDailyLimit(String owner) { var o = overrides(owner).agentDailyLimit(); return o == null ? defaultAgentLimit(owner) : o; }
+
+    private int defaultImageLimit(String owner) {
+        return isNewAccount(owner) ? Math.min(DEFAULT_IMAGE_DAILY_LIMIT, newAccountImageLimit) : DEFAULT_IMAGE_DAILY_LIMIT;
+    }
+    private int defaultAgentLimit(String owner) {
+        return isNewAccount(owner) ? Math.min(agent.dailyLimit(), newAccountAgentLimit) : agent.dailyLimit();
+    }
+
+    /** True while a self-registered account is younger than the configured hours; read from closet_user so a restart changes nothing. */
+    public boolean isNewAccount(String owner) {
+        if (newAccountHours <= 0 || owner == null) return false;
+        Integer young = jdbc.queryForObject("SELECT COUNT(*) FROM closet_user WHERE username=? AND registered_via IN ('OPEN','INVITE') AND created_at_ms>?",
+                Integer.class, owner, System.currentTimeMillis() - newAccountHours * 3_600_000L);
+        return young != null && young > 0;
+    }
 
     public Overrides overrides(String owner) {
         if (owner == null) return new Overrides(null, null);
@@ -45,8 +74,8 @@ public class QuotaPolicy {
         var day = java.sql.Date.valueOf(today());
         var o = overrides(owner);
         int image = used("ai_daily_quota", owner, day), messages = used("agent_daily_quota", owner, day);
-        return new Snapshot(new Item(o.imageDailyLimit() == null ? DEFAULT_IMAGE_DAILY_LIMIT : o.imageDailyLimit(), image, o.imageDailyLimit() != null),
-                new Item(o.agentDailyLimit() == null ? agent.dailyLimit() : o.agentDailyLimit(), messages, o.agentDailyLimit() != null),
+        return new Snapshot(new Item(o.imageDailyLimit() == null ? defaultImageLimit(owner) : o.imageDailyLimit(), image, o.imageDailyLimit() != null),
+                new Item(o.agentDailyLimit() == null ? defaultAgentLimit(owner) : o.agentDailyLimit(), messages, o.agentDailyLimit() != null),
                 today().plusDays(1).atStartOfDay(ZONE).toInstant().toEpochMilli());
     }
 
