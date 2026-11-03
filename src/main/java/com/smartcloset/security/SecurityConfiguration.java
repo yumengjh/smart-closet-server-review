@@ -142,8 +142,6 @@ public class SecurityConfiguration {
                     .requestMatchers(HttpMethod.GET, "/api/auth/registration").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/auth/portable-login").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/health").permitAll()
-                    .requestMatchers(HttpMethod.GET, "/api/tryon/reference/*/*").permitAll()
-                    .requestMatchers(HttpMethod.HEAD, "/api/tryon/reference/*/*").permitAll()
                     .requestMatchers("/workflow/**", "/studio/**").access(adminReady)
                     .requestMatchers("/api/auth/**").authenticated()
                     // Role rules live on the matchers (decoded paths, same rules as MVC routing), never on raw URI strings.
