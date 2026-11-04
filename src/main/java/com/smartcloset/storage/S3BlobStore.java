@@ -141,6 +141,26 @@ public class S3BlobStore implements BlobStore {
         return Optional.of(new Link(URI.create(origin() + path + "?" + query), (at.getEpochSecond() + expires) * 1000));
     }
 
+    /**
+     * Presigned GET signed at this moment (not rounded to a window) and valid for exactly {@code validity}:
+     * for single-use links such as try-on reference images, where a shared cache window would only lengthen exposure.
+     */
+    public Link presigned(String key, Duration validity) {
+        long seconds = Math.max(1, Math.min(validity.toSeconds(), 604800));
+        var at = Instant.ofEpochSecond(clock.instant().getEpochSecond());
+        String path = objectPath(key);
+        String query = signer.presignedQuery("GET", path, host(), Map.of(), at, seconds);
+        return new Link(URI.create(origin() + path + "?" + query), (at.getEpochSecond() + seconds) * 1000);
+    }
+
+    /** True when an unsigned HEAD of the object succeeds, i.e. the bucket or object allows public read. */
+    public boolean anonymouslyReadable(String key) throws IOException {
+        var request = HttpRequest.newBuilder(URI.create(origin() + objectPath(key))).timeout(Duration.ofSeconds(10))
+                .method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
+        try { return http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() / 100 == 2; }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new StorageException("对象存储请求被中断", e); }
+    }
+
     /** Through the CDN when one is configured: signed for the CDN, stamped at the window start like presigned links. */
     @Override public Optional<Link> sharedLink(String key, Duration window) {
         var cdn = settings.cdn();
