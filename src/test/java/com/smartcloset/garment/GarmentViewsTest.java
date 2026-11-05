@@ -144,6 +144,24 @@ class GarmentViewsTest {
             workflows.recentTasks(2, 2).stream().map(WorkflowRepository.TaskRow::id).toList(), "pages are honoured");
     }
 
+    @Test void memoizedFieldsFollowTheStoredJsonEvenWithoutANewRevision() {
+        var id = garment("ACTIVE", "白衬衫", false, "{}");
+        java.util.function.Supplier<List<String>> category = () -> garments.projection(owner).stream()
+            .filter(g -> g.id().toString().equals(id)).findFirst().orElseThrow().fields().get("category");
+        assertEquals(List.of("衬衫"), category.get());
+        assertEquals(List.of("衬衫"), category.get(), "a second read comes from the memo and is the same");
+        // A backfill may rewrite recognition without touching revision or updated_at.
+        db.update("UPDATE garment SET automatic_json=REPLACE(automatic_json,'衬衫','卫衣') WHERE id=?", id);
+        assertEquals(List.of("卫衣"), category.get());
+        db.update("UPDATE garment SET overrides_json=? WHERE id=?", "{\"category\":[\"T恤\"]}", id);
+        assertEquals(List.of("T恤"), category.get());
+        assertTrue(garments.metadataOptions(owner).get("category").contains("T恤"));
+        assertFalse(garments.metadataOptions(owner).get("category").contains("衬衫"));
+        var fields = garments.projection(owner).getFirst().fields();
+        fields.put("category", List.of("改了"));
+        assertEquals(List.of("T恤"), category.get(), "one caller changing its map leaves the next read alone");
+    }
+
     /** Counts the statements the repository prepares. */
     private static DataSource counting(DataSource target, AtomicInteger count) {
         return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(), new Class<?>[] {DataSource.class}, (p, m, a) -> {

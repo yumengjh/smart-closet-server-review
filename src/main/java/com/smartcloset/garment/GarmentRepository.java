@@ -177,8 +177,7 @@ public class GarmentRepository {
         var out = new HashMap<UUID, Map<String, List<String>>>();
         if (keys.isEmpty()) return out;
         jdbc.query("SELECT id,automatic_json,overrides_json FROM garment WHERE id IN (" + marks(keys) + ")", rs -> {
-            var automatic = rs.getString(2) == null ? null : json.readValue(rs.getString(2), Recognition.Result.class);
-            out.put(UUID.fromString(rs.getString(1)), effective(automatic, overrides(rs.getString(3))));
+            out.put(UUID.fromString(rs.getString(1)), effectiveOf(rs.getString(2), rs.getString(3)));
         }, keys.toArray());
         return out;
     }
@@ -218,8 +217,7 @@ public class GarmentRepository {
     /** Lightweight authoritative projection; no images, tasks or model calls. */
     public List<Projection> projection(String owner) {
         return jdbc.query("SELECT id,revision,closet_status,name,favorite,automatic_json,overrides_json FROM garment WHERE owner_username=? ORDER BY updated_at_ms DESC,id DESC", (rs,n) -> {
-            var automatic=rs.getString("automatic_json")==null?null:json.readValue(rs.getString("automatic_json"),Recognition.Result.class);
-            var userValues=overrides(rs.getString("overrides_json"));var fields=effective(automatic,userValues);
+            var userValues=overrides(rs.getString("overrides_json"));var fields=effectiveOf(rs.getString("automatic_json"),rs.getString("overrides_json"));
             return new Projection(UUID.fromString(rs.getString("id")),rs.getLong("revision"),rs.getString("closet_status"),rs.getString("name"),rs.getBoolean("favorite"),fields,ClosetClassification.family(fields.getOrDefault("category",List.of())),List.of("fit","thickness","wearingModes").stream().allMatch(k -> userValues.containsKey(k)&&!userValues.get(k).isEmpty()));
         },owner);
     }
@@ -239,9 +237,8 @@ public class GarmentRepository {
     public record CategorySource(String id,String status,String name,List<String> category,boolean userConfirmed) {}
     public List<CategorySource> categorySources(String owner) {
         return jdbc.query("SELECT id,closet_status,name,automatic_json,overrides_json FROM garment WHERE owner_username=? AND closet_status IN ('ACTIVE','DRAFT')",(rs,n) -> {
-            var automatic=rs.getString("automatic_json")==null?null:json.readValue(rs.getString("automatic_json"),Recognition.Result.class);
             var userValues=overrides(rs.getString("overrides_json"));
-            var fields=effective(automatic,userValues);
+            var fields=effectiveOf(rs.getString("automatic_json"),rs.getString("overrides_json"));
             // The subtype (garment-v8) is part of what the data says, so the picture check does not repeat it as a hint.
             String said=String.join(" ",Objects.toString(rs.getString("name"),""),String.join(" ",fields.getOrDefault("subtype",List.of()))).strip();
             return new CategorySource(rs.getString("id"),rs.getString("closet_status"),said.isEmpty()?null:said,fields.getOrDefault("category",List.of()),userValues.containsKey("category"));
@@ -284,8 +281,7 @@ public class GarmentRepository {
         var choices = new LinkedHashMap<String, SortedSet<String>>();
         for (var field : RecognitionSchema.FIELDS) choices.put(field.key(), new TreeSet<>());
         jdbc.query("SELECT automatic_json,overrides_json FROM garment WHERE owner_username=? AND closet_status='ACTIVE'", (rs, n) -> {
-            var automatic = rs.getString(1) == null ? null : json.readValue(rs.getString(1), Recognition.Result.class);
-            effective(automatic, overrides(rs.getString(2))).forEach((key, values) -> {
+            effectiveOf(rs.getString(1), rs.getString(2)).forEach((key, values) -> {
                 choices.get(key).addAll(values);
                 if (key.equals("primaryColor")) for (String value : values) choices.get(key).add(MetadataValues.colorFamily(value));
             });
@@ -304,8 +300,29 @@ public class GarmentRepository {
     }
     /** Category family of one stored row (closet-families-v1), for aggregate exports that must not load whole wardrobes. */
     public String family(String automaticJson, String overridesJson) {
-        var automatic = automaticJson == null ? null : json.readValue(automaticJson, Recognition.Result.class);
-        return ClosetClassification.family(effective(automatic, overrides(overridesJson == null ? "{}" : overridesJson)).getOrDefault("category", List.of()));
+        return ClosetClassification.family(effectiveOf(automaticJson, overridesJson == null ? "{}" : overridesJson).getOrDefault("category", List.of()));
+    }
+    /**
+     * Issue #198: effective fields by the stored JSON itself. Whole-wardrobe reads (closet list, metadata options,
+     * picture checks, exports) parsed every recognition result on every request; the key is a digest of both texts, so
+     * any change to either, with or without a new revision, is a new entry and nothing stale is ever served.
+     */
+    private static final int EFFECTIVE_MEMO = 5000;
+    private final Map<String, Map<String, List<String>>> effectiveMemo = Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Map<String, List<String>>> eldest) { return size() > EFFECTIVE_MEMO; }
+    });
+    private Map<String, List<String>> effectiveOf(String automaticJson, String overridesJson) {
+        String key = com.smartcloset.workflow.WorkflowFiles.hash(((automaticJson == null ? "\0null" : automaticJson) + "\0" + overridesJson).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var hit = effectiveMemo.get(key);
+        if (hit == null) {
+            var automatic = automaticJson == null ? null : json.readValue(automaticJson, Recognition.Result.class);
+            var fields = new LinkedHashMap<String, List<String>>();
+            effective(automatic, overrides(overridesJson)).forEach((k, v) -> fields.put(k, List.copyOf(v)));
+            hit = Collections.unmodifiableMap(fields);
+            effectiveMemo.put(key, hit);
+        }
+        // A fresh map per caller (the lists are immutable), so no caller can change what another one reads.
+        return new LinkedHashMap<>(hit);
     }
     private Map<String, List<String>> effective(Recognition.Result automatic, Map<String, List<String>> overrides) {
         var values = new LinkedHashMap<String, List<String>>();
