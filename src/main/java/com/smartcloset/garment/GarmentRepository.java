@@ -84,6 +84,104 @@ public class GarmentRepository {
         }
         return new ImageProcessing(uuid(row.latestImage()), status, true, !assets.isEmpty(), assets.isEmpty() ? null : assets.getFirst());
     }
+    /**
+     * Issue #198: the same views as {@link #get(UUID)} for a page of garments, in the given order, with a fixed number of
+     * queries instead of about ten per garment. Read only: no transaction and no {@code FOR UPDATE}, so browsing never
+     * waits on or blocks a writer. Ids that do not exist are left out; a garment whose rows are incomplete (missing
+     * asset, missing image job) falls back to {@link #get(UUID)} so it fails exactly as before.
+     */
+    public List<View> views(List<UUID> ids) {
+        if (ids.isEmpty()) return List.of();
+        var keys = ids.stream().map(UUID::toString).distinct().toList();
+        record Full(Row row, String name, boolean favorite) {}
+        var rows = new HashMap<String, Full>();
+        jdbc.query("SELECT * FROM garment WHERE id IN (" + marks(keys) + ")", rs -> {
+            rows.put(rs.getString("id"), new Full(new Row(rs.getString("id"), rs.getLong("revision"),
+                rs.getString("source_asset_id"), rs.getString("display_asset_id"), rs.getString("source_origin"), rs.getString("automatic_json"), rs.getString("overrides_json"),
+                rs.getString("latest_recognition_job_id"), rs.getString("applied_recognition_job_id"), rs.getString("latest_image_job_id"),
+                rs.getString("closet_status"), rs.getString("restore_status"), rs.getLong("created_at_ms"), rs.getLong("updated_at_ms")),
+                rs.getString("name"), rs.getBoolean("favorite")));
+        }, keys.toArray());
+        if (rows.isEmpty()) return List.of();
+        var found = keys.stream().filter(rows::containsKey).toList();
+        var assetIds = new ArrayList<String>();
+        rows.values().forEach(f -> { assetIds.add(f.row().source()); assetIds.add(f.row().display()); });
+        var assetUrls = new HashMap<String, String>();
+        var distinctAssets = assetIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (!distinctAssets.isEmpty()) jdbc.query("SELECT id,job_id,file_name FROM image_asset WHERE id IN (" + marks(distinctAssets) + ")",
+            rs -> { assetUrls.put(rs.getString(1), "/api/workflows/" + rs.getString(2) + "/files/" + rs.getString(3)); }, distinctAssets.toArray());
+        var runs = new HashMap<String, List<Run>>();
+        jdbc.query("SELECT garment_id,id,status,created_at_ms,output_url FROM workflow_job WHERE garment_id IN (" + marks(found) + ") ORDER BY created_at_ms DESC,id DESC",
+            rs -> { runs.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(new Run(UUID.fromString(rs.getString(2)), rs.getString(3), rs.getLong(4), rs.getString(5))); }, found.toArray());
+        var images = new HashMap<String, List<ImageOption>>();
+        jdbc.query("SELECT j.garment_id,a.id,j.id AS job_id,a.file_name,a.kind,a.review_status,a.width,a.height,(SELECT MIN(step_no) FROM workflow_step s WHERE s.job_id=j.id AND s.step_type='GENERATE' AND s.status='SUCCEEDED') AS generated_step FROM image_asset a JOIN workflow_job j ON a.job_id=j.id WHERE j.garment_id IN (" + marks(found) + ") ORDER BY j.created_at_ms,a.created_at_ms,a.file_name",
+            rs -> { images.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(imageOption(rs)); }, found.toArray());
+        // Image processing state of each garment's latest image job, the same steps as imageProcessing(Row) in bulk.
+        var latestJobs = rows.values().stream().map(f -> f.row().latestImage()).filter(Objects::nonNull).distinct().toList();
+        var jobStatus = new HashMap<String, String>();
+        var stickerSteps = new HashMap<String, StepResult>();
+        var jobAssets = new HashMap<String, List<String[]>>();
+        if (!latestJobs.isEmpty()) {
+            jdbc.query("SELECT id,status FROM workflow_job WHERE id IN (" + marks(latestJobs) + ")", rs -> { jobStatus.put(rs.getString(1), rs.getString(2)); }, latestJobs.toArray());
+            jdbc.query("SELECT job_id,result_json FROM workflow_step WHERE job_id IN (" + marks(latestJobs) + ") AND step_type='STICKER' ORDER BY step_no DESC",
+                rs -> { stickerSteps.putIfAbsent(rs.getString(1), json.readValue(rs.getString(2), StepResult.class)); }, latestJobs.toArray());
+            jdbc.query("SELECT job_id,id,file_name FROM image_asset WHERE job_id IN (" + marks(latestJobs) + ") AND kind IN ('STICKER','AI_ENHANCED','BASE')",
+                rs -> { jobAssets.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(new String[] {rs.getString(2), rs.getString(3)}); }, latestJobs.toArray());
+        }
+        var baseStickers = new HashMap<String, UUID>();
+        var needBase = found.stream().filter(id -> {
+            var r = rows.get(id).row(); var step = r.latestImage() == null ? null : stickerSteps.get(r.latestImage());
+            return step != null && stickerAsset(step, jobAssets.get(r.latestImage())) == null;
+        }).toList();
+        if (!needBase.isEmpty()) jdbc.query("SELECT j.garment_id,a.id FROM image_asset a JOIN workflow_job j ON a.job_id=j.id WHERE j.garment_id IN (" + marks(needBase) + ") AND a.kind='BASE_STICKER' ORDER BY a.created_at_ms DESC",
+            rs -> { baseStickers.putIfAbsent(rs.getString(1), UUID.fromString(rs.getString(2))); }, needBase.toArray());
+        var out = new ArrayList<View>();
+        for (var id : found) {
+            var f = rows.get(id); var r = f.row();
+            String source = assetUrls.get(r.source()), display = assetUrls.get(r.display());
+            if (source == null || display == null || r.latestImage() != null && !jobStatus.containsKey(r.latestImage())) { out.add(get(UUID.fromString(id))); continue; }
+            ImageProcessing processing = null;
+            if (r.latestImage() != null) {
+                var step = stickerSteps.get(r.latestImage());
+                if (step == null) processing = new ImageProcessing(uuid(r.latestImage()), jobStatus.get(r.latestImage()), false, false, null);
+                else {
+                    UUID sticker = stickerAsset(step, jobAssets.get(r.latestImage()));
+                    if (sticker == null) sticker = baseStickers.get(id);
+                    processing = new ImageProcessing(uuid(r.latestImage()), jobStatus.get(r.latestImage()), true, sticker != null, sticker);
+                }
+            }
+            var overrides = overrides(r.overrides());
+            var automatic = r.automatic() == null ? null : json.readValue(r.automatic(), Recognition.Result.class);
+            out.add(new View(UUID.fromString(id), r.revision(), UUID.fromString(r.source()), source, r.origin(), UUID.fromString(r.display()), display,
+                automatic, overrides, effective(automatic, overrides), uuid(r.latest()), uuid(r.applied()), runs.getOrDefault(id, List.of()),
+                r.status(), r.restoreStatus(), r.created(), r.updated(), uuid(r.latestImage()), images.getOrDefault(id, List.of()), processing, f.name(), f.favorite()));
+        }
+        return out;
+    }
+    /** The sticker step's own output asset, as imageProcessing(Row) finds it; null sends it to the BASE_STICKER fallback. */
+    private static UUID stickerAsset(StepResult step, List<String[]> assets) {
+        if (step.status() != Status.SUCCEEDED || step.outputUrl() == null || assets == null) return null;
+        String file = step.outputUrl().substring(step.outputUrl().lastIndexOf('/') + 1);
+        return assets.stream().filter(a -> a[1].equals(file)).findFirst().map(a -> UUID.fromString(a[0])).orElse(null);
+    }
+    private ImageOption imageOption(java.sql.ResultSet rs) throws java.sql.SQLException {
+        String kind = rs.getString("kind"), file = rs.getString("file_name");
+        return new ImageOption(UUID.fromString(rs.getString("id")), "/api/workflows/" + rs.getString("job_id") + "/files/" + file, kind, rs.getString("review_status"),
+            "AI_ENHANCED".equals(kind) || "GENERATE".equals(kind) || rs.getObject("generated_step") != null && file.matches("step-[0-5]\\.png") && Integer.parseInt(file.substring(5, 6)) >= rs.getInt("generated_step"),
+            (Integer) rs.getObject("width"), (Integer) rs.getObject("height"));
+    }
+    private static String marks(Collection<?> values) { return String.join(",", Collections.nCopies(values.size(), "?")); }
+    /** Issue #198: effective fields of several garments in one query (task titles); unknown ids are left out. */
+    public Map<UUID, Map<String, List<String>>> effectiveFields(Collection<UUID> ids) {
+        var keys = ids.stream().filter(Objects::nonNull).map(UUID::toString).distinct().toList();
+        var out = new HashMap<UUID, Map<String, List<String>>>();
+        if (keys.isEmpty()) return out;
+        jdbc.query("SELECT id,automatic_json,overrides_json FROM garment WHERE id IN (" + marks(keys) + ")", rs -> {
+            var automatic = rs.getString(2) == null ? null : json.readValue(rs.getString(2), Recognition.Result.class);
+            out.put(UUID.fromString(rs.getString(1)), effective(automatic, overrides(rs.getString(3))));
+        }, keys.toArray());
+        return out;
+    }
     /** Closet browsing orders; the projection already arrives newest-updated first, which is {@code updated}. */
     public static final Set<String> CLOSET_SORTS = Set.of("updated", "created", "created_asc", "favorite", "category", "color", "name");
     public ClosetPage listCloset(String owner, String status, String query, String category, String color, String season, int page, int size) {
@@ -95,7 +193,7 @@ public class GarmentRepository {
         var rows = sorted(owner, projection(owner).stream().filter(g -> g.status().equals(status))
             .filter(g -> matches(g, query, category, color, season)).toList(), sort);
         int from = (int)Math.min(rows.size(), (long)(page - 1) * size), to = Math.min(rows.size(), from + size);
-        return new ClosetPage(rows.subList(from, to).stream().map(g -> get(g.id())).toList(), rows.size(), page, size);
+        return new ClosetPage(views(rows.subList(from, to).stream().map(Projection::id).toList()), rows.size(), page, size);
     }
     private List<Projection> sorted(String owner, List<Projection> rows, String sort) {
         if (sort.equals("updated")) return rows;

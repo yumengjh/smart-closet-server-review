@@ -103,6 +103,8 @@ class BatchServiceTest {
         var target=v.targets.getFirst();var originalJob=target.jobId;
         db.update("UPDATE garment SET closet_status='ACTIVE' WHERE id=?",target.garmentId.toString());
         var refreshed=batches.get(v.id);assertTrue(refreshed.targets.getFirst().confirmed);assertFalse(refreshed.targets.getLast().confirmed);assertEquals(1,refreshed.metrics.confirmed());
+        // Issue #198: the batched history refresh shows exactly what get() shows.
+        UUID listed=v.id;assertEquals(json.writeValueAsString(refreshed),json.writeValueAsString(batches.history().stream().filter(b->b.id.equals(listed)).findFirst().orElseThrow()));
         UUID batchId=v.id;assertThrows(ProcessingException.class,()->batches.generate(batchId,UUID.randomUUID(),new Generate(ids,2,1024,"FIXED","test","gpt-image-2.5-flare","low")));assertEquals(3,quota());
         batches.resumeLocal(v.id,v.calls.getLast().id());assertEquals(originalJob,batches.get(v.id).targets.getFirst().jobId);assertEquals(3,quota());
     }

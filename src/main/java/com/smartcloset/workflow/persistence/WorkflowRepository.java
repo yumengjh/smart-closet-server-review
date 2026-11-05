@@ -40,7 +40,8 @@ public class WorkflowRepository {
         this.json = json; this.tx = new TransactionTemplate(manager); this.garments = garments; this.jdbc = jdbc;
     }
 
-    public synchronized boolean exists(UUID id) { return jobs.selectById(id.toString()) != null; }
+    // Issue #198: single SELECTs need no monitor; writers that check-then-insert call them while holding it.
+    public boolean exists(UUID id) { return jobs.selectById(id.toString()) != null; }
 
     public synchronized void insert(Job job, List<AssetRow> inputAssets) { insert(job, inputAssets, true); }
     public synchronized void insertImported(Job job, List<AssetRow> inputAssets) { insert(job, inputAssets, false); }
@@ -96,6 +97,29 @@ public class WorkflowRepository {
                 steps.selectCount(new QueryWrapper<StepRow>().eq("job_id", r.id)).intValue(), r.requiresReview == 1,
                 uuid(r.selectedAssetId), uuid(r.parentJobId))).toList();
         return new History(items, result.getTotal(), page, size);
+    }
+
+    /** One row of the closet task list (issue #198): what {@code /api/closet/tasks} shows, without assets or attempts. */
+    public record TaskRow(UUID id, Status status, Instant createdAt, Request request, String inputUrl, String outputUrl,
+                          List<StepResult> steps, Failure error) {}
+    /**
+     * The caller's newest jobs with their steps in two queries, for the task list. Read only and without the monitor, so
+     * the list never waits behind an upload or import that holds it; a job caught between two of its own writes shows the
+     * committed part and is current on the next poll.
+     */
+    public List<TaskRow> recentTasks(int page, int size) {
+        if (page < 1 || size < 1 || size > 50) throw ProcessingException.invalid("page 从 1 开始，size 为 1 到 50。");
+        String owner = ClosetIdentity.username();
+        var q = new QueryWrapper<JobRow>().eq(owner != null, "owner_username", owner).orderByDesc("created_at_ms", "id");
+        var window = new Page<JobRow>(page, size); window.setSearchCount(false);
+        var rows = jobs.selectPage(window, q).getRecords();
+        if (rows.isEmpty()) return List.of();
+        var byJob = new HashMap<String, List<StepResult>>();
+        steps.selectList(new QueryWrapper<StepRow>().in("job_id", rows.stream().map(r -> r.id).toList()).orderByAsc("job_id", "step_no"))
+                .forEach(s -> byJob.computeIfAbsent(s.jobId, k -> new ArrayList<>()).add(json.readValue(s.resultJson, StepResult.class)));
+        return rows.stream().map(r -> new TaskRow(UUID.fromString(r.id), Status.valueOf(r.status), instant(r.createdAtMs),
+                json.readValue(r.requestJson, Request.class), r.inputUrl, r.outputUrl, byJob.getOrDefault(r.id, List.of()),
+                r.errorJson == null ? null : json.readValue(r.errorJson, Failure.class))).toList();
     }
 
     public synchronized long queuedCount() { return jobs.selectCount(new QueryWrapper<JobRow>().eq("status", "QUEUED")); }
@@ -158,13 +182,13 @@ public class WorkflowRepository {
             finishAttempt(row.id, "UNKNOWN", row.providerRequestId, null, "SERVER_RESTARTED");
     }
 
-    public synchronized AssetRow asset(UUID id) {
+    public AssetRow asset(UUID id) {
         var row = assets.selectById(id.toString());
         if (row == null) throw new ProcessingException(HttpStatus.NOT_FOUND, "ASSET_NOT_FOUND", "没有找到该图片资产。");
         return row;
     }
 
-    public synchronized AssetRow assetByFile(UUID id, String fileName) {
+    public AssetRow assetByFile(UUID id, String fileName) {
         return assets.selectOne(new QueryWrapper<AssetRow>().eq("job_id", id.toString()).eq("file_name", fileName));
     }
 
