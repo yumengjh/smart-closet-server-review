@@ -27,9 +27,10 @@ public class S3BlobStore implements BlobStore {
     private static final int VERSIONS = 20_000;
     private static final long VERSION_TTL_MS = Duration.ofHours(1).toMillis();
     /**
-     * Issue #198: absence is remembered too, briefly (a null version), so a page that asks about the same missing object
-     * on every poll (quick-intake result receipts of failed tasks) does not HEAD the bucket each time. Puts and deletes
-     * here replace the entry at once; only an object written by another process can stay unseen, for at most this long.
+     * Issue #198: {@link #known} remembers absence too, briefly (a null version), so a page that asks about the same
+     * missing object on every poll (quick-intake result receipts of failed tasks) does not HEAD the bucket each time. Puts
+     * and deletes here replace the entry at once; only an object written by another process can stay unseen this long.
+     * {@link #exists} and {@link #version} never answer from an absence entry.
      */
     private static final long ABSENT_TTL_MS = Duration.ofSeconds(60).toMillis();
     private record Remembered(String version, long atMs) {}
@@ -72,17 +73,28 @@ public class S3BlobStore implements BlobStore {
         return response.body();
     }
 
-    /** From the remembered versions like {@link #version}; it used to HEAD the bucket on every call. */
-    @Override public boolean exists(String key) throws IOException { return version(key) != null; }
+    /** One HEAD every time: variants reconcile relies on it to find copies removed from the bucket by anyone. */
+    @Override public boolean exists(String key) throws IOException { return head(key) != null; }
 
-    /** The content hash the upload recorded, else the size: remembered for an hour (absence for a minute), otherwise one HEAD. */
+    /** From the remembered versions (an hour) and remembered absence (a minute), otherwise one HEAD. */
+    @Override public boolean known(String key) throws IOException {
+        var remembered = versions.get(key);
+        if (remembered != null && clock.millis() - remembered.atMs() < (remembered.version() == null ? ABSENT_TTL_MS : VERSION_TTL_MS)) return remembered.version() != null;
+        return remember(key, remembered) != null;
+    }
+
+    /** The content hash the upload recorded, else the size: remembered for an hour, otherwise one HEAD. */
     @Override public String version(String key) throws IOException {
         var remembered = versions.get(key);
-        if (remembered != null && clock.millis() - remembered.atMs() < (remembered.version() == null ? ABSENT_TTL_MS : VERSION_TTL_MS)) return remembered.version();
+        if (remembered != null && remembered.version() != null && clock.millis() - remembered.atMs() < VERSION_TTL_MS) return remembered.version();
+        return remember(key, remembered);
+    }
+
+    private String remember(String key, Remembered seen) throws IOException {
         var head = head(key);
         String version = head == null ? null : head.sha256() != null ? head.sha256() : String.valueOf(head.size());
         // A put or delete that finished while this HEAD was out already left the newer entry; keep that one.
-        synchronized (versions) { if (versions.get(key) == remembered) versions.put(key, new Remembered(version, clock.millis())); }
+        synchronized (versions) { if (versions.get(key) == seen) versions.put(key, new Remembered(version, clock.millis())); }
         return version;
     }
 
