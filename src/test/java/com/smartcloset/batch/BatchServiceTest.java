@@ -62,6 +62,28 @@ class BatchServiceTest {
         assertEquals(2,v.calls.stream().filter(c->c.type().equals("GENERATE")).count());assertNull(v.automaticGeneration);
         assertTrue(v.calls.stream().filter(c->c.type().equals("RECOGNIZE")).allMatch(c->c.costUsd()==null));
     }
+    /** Issue #198: a photo being stored holds no batch monitor, so batch reads go on; the same upload key is not stored twice. */
+    @Test void storingAPhotoLeavesBatchReadsFree()throws Exception {
+        var v=two(Strategy.SMART);var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
+        var target=org.springframework.test.util.AopTestUtils.<BatchService>getTargetObject(batches);var real=store;
+        var slow=(com.smartcloset.storage.BlobStore)java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),new Class<?>[]{com.smartcloset.storage.BlobStore.class},(proxy,m,a)->{
+            if(m.getName().equals("put")&&((String)a[0]).contains("/source-")){entered.countDown();assertTrue(release.await(10,java.util.concurrent.TimeUnit.SECONDS));}
+            try{return m.invoke(real,a);}catch(java.lang.reflect.InvocationTargetException e){throw e.getCause();}
+        });
+        org.springframework.test.util.ReflectionTestUtils.setField(target,"store",slow);
+        var pool=java.util.concurrent.Executors.newSingleThreadExecutor();var auth=SecurityContextHolder.getContext().getAuthentication();UUID key=UUID.randomUUID();
+        try{
+            var pending=pool.submit(()->{SecurityContextHolder.getContext().setAuthentication(auth);try{return batches.addSource(v.id,key,photo());}finally{SecurityContextHolder.clearContext();}});
+            assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS),"the photo reached storage");
+            // Same thread (the login lives in it); a blocked read would still end, after storage's 10 s cap, and fail here.
+            assertTimeout(java.time.Duration.ofSeconds(2),()->{
+                assertEquals(2,batches.get(v.id).sources.size());assertTrue(batches.history().stream().anyMatch(b->b.id.equals(v.id)));
+            },"batch reads wait for no photo being stored");
+            release.countDown();
+            assertEquals(3,pending.get(10,java.util.concurrent.TimeUnit.SECONDS).sources.size());
+            assertEquals(3,batches.addSource(v.id,key,photo()).sources.size(),"the same upload key adds nothing");
+        }finally{release.countDown();org.springframework.test.util.ReflectionTestUtils.setField(target,"store",real);pool.shutdownNow();}
+    }
     @Test void spriteReviewPausesAfterRecognitionThenSplitsEightOrderedIndependentJobs()throws Exception {
         doAnswer(i->{recognized.incrementAndGet();return sent(new RecognitionService.RawOutput(json.valueToTree(Map.of("items",Collections.nCopies(8,BatchRulesTest.item(.9,true,-1)))),null,"id"));}).when(recognition).raw(any(),any(),anyString());
         var v=batches.upload(UUID.randomUUID(),new Upload(Channel.MULTIPLE,Strategy.SMART),photo());
