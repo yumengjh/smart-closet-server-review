@@ -20,7 +20,13 @@ public interface BlobStore {
     default void put(String key, byte[] bytes, String contentType, String cacheControl) throws IOException { put(key, bytes, contentType); }
     /** The bytes, or null when the object does not exist. */
     byte[] get(String key) throws IOException;
+    /** Asks the store itself every time: start-up checks (variants reconcile) rely on it seeing objects removed elsewhere. */
     boolean exists(String key) throws IOException;
+    /**
+     * Issue #198: like {@link #exists}, but a store may answer from what it remembers (its own writes and deletes, recent
+     * checks). For polled reads of objects this server writes itself, never for checks that must see outside changes.
+     */
+    default boolean known(String key) throws IOException { return exists(key); }
     void delete(String key) throws IOException;
     /** Every object whose key starts with the prefix. */
     List<Entry> list(String prefix) throws IOException;
