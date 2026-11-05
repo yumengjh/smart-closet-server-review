@@ -31,11 +31,28 @@ public class GarmentRepository {
     public record Run(UUID id, String status, long createdAtMs, String outputUrl) {}
     public record Edit(Long revision, Map<String, List<String>> fields, List<String> resetFields) {}
     public record SelectImage(Long revision, UUID assetId) {}
-    public record Confirm(Long revision, UUID assetId, Map<String, List<String>> fields, List<String> resetFields, Boolean allowIncompleteSticker) {
+    /**
+     * {@code wanted} (issue #197): true keeps the garment as 种草 (WANTED, seen online and not bought yet), false makes it
+     * owned (ACTIVE); null keeps a garment that is already 种草 as it is and puts everything else in the closet.
+     */
+    public record Confirm(Long revision, UUID assetId, Map<String, List<String>> fields, List<String> resetFields, Boolean allowIncompleteSticker, Boolean wanted) {
+        public Confirm(Long revision, UUID assetId, Map<String, List<String>> fields, List<String> resetFields, Boolean allowIncompleteSticker) {
+            this(revision, assetId, fields, resetFields, allowIncompleteSticker, null);
+        }
         public Confirm(Long revision, UUID assetId, Map<String, List<String>> fields, List<String> resetFields) {
-            this(revision, assetId, fields, resetFields, false);
+            this(revision, assetId, fields, resetFields, false, null);
         }
     }
+    /**
+     * Issue #197: a garment saved as 种草 (seen online, not bought) is WANTED. Recommendations, counts, colour statistics,
+     * exposure and management figures only ever read ACTIVE, so they leave it out without further changes; the closet,
+     * search, duplicate checks and realtime try-on opt in with {@link #KEPT}.
+     */
+    public static final String WANTED = "WANTED";
+    /** Garments that are in the closet, owned or 种草. */
+    public static final Set<String> KEPT = Set.of("ACTIVE", WANTED);
+    /** Values the closet list accepts for {@code status}; "ACTIVE,WANTED" lists both together. */
+    public static final Set<String> LIST_STATUSES = Set.of("ACTIVE", WANTED, "DRAFT", "TRASHED", "ACTIVE,WANTED");
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final TransactionTemplate tx;
@@ -92,7 +109,8 @@ public class GarmentRepository {
     public ClosetPage listCloset(String owner, String status, String query, String category, String color, String season, int page, int size, String sort) {
         if (page < 1 || size < 1 || size > 50) throw ProcessingException.invalid("page 从 1 开始，size 为 1 到 50。");
         if (!CLOSET_SORTS.contains(sort)) throw ProcessingException.invalid("sort 只能是 " + String.join("、", new TreeSet<>(CLOSET_SORTS)) + "。");
-        var rows = sorted(owner, projection(owner).stream().filter(g -> g.status().equals(status))
+        var statuses = Set.of(status.split(","));
+        var rows = sorted(owner, projection(owner).stream().filter(g -> statuses.contains(g.status()))
             .filter(g -> matches(g, query, category, color, season)).toList(), sort);
         int from = (int)Math.min(rows.size(), (long)(page - 1) * size), to = Math.min(rows.size(), from + size);
         return new ClosetPage(rows.subList(from, to).stream().map(g -> get(g.id())).toList(), rows.size(), page, size);
@@ -127,8 +145,10 @@ public class GarmentRepository {
     }
     /** Projection plus where each effective field came from: USER for owner edits, otherwise the recognition state. */
     public record Sourced(Projection projection, Map<String,String> fieldStatus) {}
-    public List<Sourced> sourcedProjection(String owner) {
-        return jdbc.query("SELECT id,revision,closet_status,name,favorite,automatic_json,overrides_json FROM garment WHERE owner_username=? AND closet_status='ACTIVE' ORDER BY updated_at_ms DESC,id DESC", (rs,n) -> {
+    public List<Sourced> sourcedProjection(String owner) { return sourcedProjection(owner, false); }
+    /** {@code includeWanted}: also 种草 garments (search only; recommendations always use the owned ones). */
+    public List<Sourced> sourcedProjection(String owner, boolean includeWanted) {
+        return jdbc.query("SELECT id,revision,closet_status,name,favorite,automatic_json,overrides_json FROM garment WHERE owner_username=? AND closet_status" + (includeWanted ? " IN ('ACTIVE','WANTED')" : "='ACTIVE'") + " ORDER BY updated_at_ms DESC,id DESC", (rs,n) -> {
             var automatic=rs.getString("automatic_json")==null?null:json.readValue(rs.getString("automatic_json"),Recognition.Result.class);
             var userValues=overrides(rs.getString("overrides_json"));var fields=effective(automatic,userValues);
             var status=new LinkedHashMap<String,String>();
@@ -181,11 +201,11 @@ public class GarmentRepository {
             jdbc.update("UPDATE garment SET revision=revision+1,updated_at_ms=? WHERE id=?",System.currentTimeMillis(),id.toString());
         });return get(id);
     }
-    /** Only confirmed, currently visible clothes contribute reusable account-specific choices. */
+    /** Only confirmed, currently visible clothes (owned or 种草) contribute reusable account-specific choices. */
     public Map<String, List<String>> metadataOptions(String owner) {
         var choices = new LinkedHashMap<String, SortedSet<String>>();
         for (var field : RecognitionSchema.FIELDS) choices.put(field.key(), new TreeSet<>());
-        jdbc.query("SELECT automatic_json,overrides_json FROM garment WHERE owner_username=? AND closet_status='ACTIVE'", (rs, n) -> {
+        jdbc.query("SELECT automatic_json,overrides_json FROM garment WHERE owner_username=? AND closet_status IN ('ACTIVE','WANTED')", (rs, n) -> {
             var automatic = rs.getString(1) == null ? null : json.readValue(rs.getString(1), Recognition.Result.class);
             effective(automatic, overrides(rs.getString(2))).forEach((key, values) -> {
                 choices.get(key).addAll(values);
@@ -342,9 +362,25 @@ public class GarmentRepository {
                         request.assetId().toString(), System.currentTimeMillis(), chosen.getValue());
             }
             long now = System.currentTimeMillis();
-            jdbc.update("UPDATE garment SET overrides_json=?,display_asset_id=?,source_origin=CASE WHEN source_origin='PRESET' THEN 'USER_UPLOAD' ELSE source_origin END,display_user_selected=1,closet_status='ACTIVE',restore_status=NULL,revision=revision+1,updated_at_ms=? WHERE id=?",
-                    json.writeValueAsString(values), request.assetId().toString(), now, id.toString());
+            String target = request.wanted() == null ? (WANTED.equals(current.status()) ? WANTED : "ACTIVE") : request.wanted() ? WANTED : "ACTIVE";
+            jdbc.update("UPDATE garment SET overrides_json=?,display_asset_id=?,source_origin=CASE WHEN source_origin='PRESET' THEN 'USER_UPLOAD' ELSE source_origin END,display_user_selected=1,closet_status=?,restore_status=NULL,revision=revision+1,updated_at_ms=? WHERE id=?",
+                    json.writeValueAsString(values), request.assetId().toString(), target, now, id.toString());
             bumpQuickSelection(id);
+        });
+        return get(id);
+    }
+
+    /**
+     * Issue #197: 种草 → owned once bought (the record, pictures and details stay), or back to 种草 if it was marked by
+     * mistake. Only garments already in the closet change; drafts are confirmed first and trashed ones restored first.
+     */
+    public View setOwned(UUID id, Long revision, boolean owned) {
+        tx.executeWithoutResult(t -> {
+            var current = row(id, true); checkRevision(current, revision == null ? -1 : revision);
+            if (!KEPT.contains(current.status())) throw ProcessingException.invalid("DRAFT".equals(current.status()) ? "请先确认入柜，再标记是否已拥有。" : "回收站中的衣物请先恢复。");
+            String target = owned ? "ACTIVE" : WANTED;
+            if (target.equals(current.status())) return;
+            jdbc.update("UPDATE garment SET closet_status=?,revision=revision+1,updated_at_ms=? WHERE id=?", target, System.currentTimeMillis(), id.toString());
         });
         return get(id);
     }

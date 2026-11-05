@@ -18,5 +18,7 @@ public class QuickIntakeController {
  @PutMapping("/{id}/target-hint") public Object hint(@PathVariable UUID id,@RequestBody HintEdit edit){return service.hint(id,edit.targetHint(),edit.revision());}
  @PostMapping("/{id}/start") public Object start(@PathVariable UUID id){return service.start(id);}
  @PostMapping("/{id}/enhance") public Object enhance(@PathVariable UUID id,@RequestHeader("Idempotency-Key") UUID key,@RequestBody(required=false) QuickIntakeService.Enhance request)throws IOException{return service.enhance(id,key,request);}
+ /** Issue #197: owned (false) or 种草 (true); before admission it decides how the garment enters the closet. */
+ @PutMapping("/{id}/wanted") public Object wanted(@PathVariable UUID id,@RequestBody QuickIntakeService.WantedEdit edit){if(edit==null||edit.wanted()==null)throw com.smartcloset.image.ProcessingException.invalid("需要 wanted（true 种草 / false 已拥有）。");return service.wanted(id,edit.wanted());}
  @GetMapping("/garment/{id}") public Object provenance(@PathVariable UUID id){return service.provenance(id);}
 }
