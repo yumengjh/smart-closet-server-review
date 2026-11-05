@@ -39,6 +39,28 @@ class QuickIntakeServiceTest {
   for(int i=0;i<100&&quick.get(key).garment().status().equals("DRAFT");i++)Thread.sleep(25);var settled=quick.get(key);assertEquals("ACTIVE",settled.garment().status());assertEquals(first.garment().sourceAssetId(),settled.garment().displayAssetId());assertEquals("SKIPPED",settled.task().steps().getFirst().status().name());for(int i=0;i<40&&store.db().queryForObject("SELECT COUNT(*) FROM execution_task WHERE kind='QUICK' AND business_id=?",Integer.class,key.toString())<2;i++)Thread.sleep(25);assertEquals(2,store.db().queryForObject("SELECT COUNT(*) FROM execution_task WHERE kind='QUICK' AND business_id=?",Integer.class,key.toString()));
   var immediate=quick.create(UUID.randomUUID(),new QuickIntakeService.Options("UPLOAD_READY",null,null,false),source);assertEquals("ACTIVE",immediate.garment().status());assertTrue(immediate.sourceSaved());verify(segmentation,atLeast(2)).uploadBytes(any(),any(),any(),anyDouble());
  }
+ /** Issue #198: a photo being stored holds neither this service's monitor nor the workflow repository's. */
+ @Test void storingAPhotoLeavesIntakeAndTaskReadsFree()throws Exception{
+  var option=new QuickIntakeService.Options("BASE_READY",null,null,false);var first=quick.create(UUID.randomUUID(),option,photo());
+  var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
+  var target=org.springframework.test.util.AopTestUtils.<com.smartcloset.workflow.WorkflowFiles>getTargetObject(files);var real=files.store();
+  var slow=(com.smartcloset.storage.BlobStore)java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),new Class<?>[]{com.smartcloset.storage.BlobStore.class},(proxy,m,a)->{
+   if(m.getName().equals("put")&&((String)a[0]).contains("/original.")){entered.countDown();assertTrue(release.await(10,java.util.concurrent.TimeUnit.SECONDS));}
+   try{return m.invoke(real,a);}catch(java.lang.reflect.InvocationTargetException e){throw e.getCause();}
+  });
+  org.springframework.test.util.ReflectionTestUtils.setField(target,"store",slow);
+  var pool=java.util.concurrent.Executors.newSingleThreadExecutor();var auth=SecurityContextHolder.getContext().getAuthentication();UUID key=UUID.randomUUID();
+  try{
+   var pending=pool.submit(()->{SecurityContextHolder.getContext().setAuthentication(auth);try{return quick.create(key,option,photo());}finally{SecurityContextHolder.clearContext();}});
+   assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS),"the photo reached storage");
+   // Same thread (the login lives in it); a blocked read would still end, after storage's 10 s cap, and fail here.
+   assertTimeout(java.time.Duration.ofSeconds(2),()->{assertEquals(first.garmentId(),quick.get(first.intakeId()).garmentId());assertNotNull(jobs.get(first.intakeId()));},"reads wait for no photo being stored");
+   assertFalse(jobs.exists(key),"the task row follows the stored photo");
+   release.countDown();
+   var created=pending.get(10,java.util.concurrent.TimeUnit.SECONDS);assertTrue(created.sourceSaved());
+   assertEquals(created.garmentId(),quick.create(key,option,photo()).garmentId(),"the same upload key returns the same intake");
+  }finally{release.countDown();org.springframework.test.util.ReflectionTestUtils.setField(target,"store",real);pool.shutdownNow();}
+ }
  @Test void markerFreezesPerPhotoAndOtherPhotosContinue()throws Exception{
   var marked=quick.create(UUID.randomUUID(),new QuickIntakeService.Options("BASE_READY",null,null,true),photo());var other=quick.create(UUID.randomUUID(),null,photo());
   for(int i=0;i<120&&(quick.get(other.intakeId()).garment().status().equals("DRAFT")||quick.get(marked.intakeId()).garment().status().equals("DRAFT"));i++)Thread.sleep(25);
