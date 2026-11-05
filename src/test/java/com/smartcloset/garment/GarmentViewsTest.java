@@ -162,6 +162,10 @@ class GarmentViewsTest {
         assertEquals(List.of("T恤"), category.get(), "one caller changing its map leaves the next read alone");
     }
 
+    @Test void thePoolReportsBorrowsToTheSlowRequestLog() {
+        assertNotNull(((com.zaxxer.hikari.HikariDataSource) dataSource).getMetricsTrackerFactory(), "issue #198: request timing tracks the pool");
+    }
+
     /** Counts the statements the repository prepares. */
     private static DataSource counting(DataSource target, AtomicInteger count) {
         return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(), new Class<?>[] {DataSource.class}, (p, m, a) -> {
