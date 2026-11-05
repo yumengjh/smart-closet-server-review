@@ -36,6 +36,8 @@ final class CdnSigner {
     }
 
     static String md5(String text) {
+        // CDN provider's A/B/C/D URL-authentication protocol requires MD5; not password hashing.
+        // Protocol compatibility exception reviewed in docs/reports/security-issue-138-20261105.md.
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(text.getBytes(StandardCharsets.UTF_8))); }
         catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
