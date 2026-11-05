@@ -140,6 +140,37 @@ class WorkflowServiceTest {
         } finally {pool.shutdownNow();}
         verify(generation,never()).generate(any(),any());
     }
+    /** Issue #198: storing an upload holds no monitor, so status reads and other submissions go on meanwhile. */
+    @Test void storingAnUploadBlocksNeitherReadsNorOtherSubmissions() throws Exception {
+        dispatcher.close();service.close();
+        var entered=new CountDownLatch(1);var release=new CountDownLatch(1);var real=files.store();
+        var slow=(com.smartcloset.storage.BlobStore)java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),new Class<?>[]{com.smartcloset.storage.BlobStore.class},(proxy,m,a)->{
+            if(m.getName().equals("put")&&((String)a[0]).contains("/original.")){entered.countDown();assertTrue(release.await(10,TimeUnit.SECONDS));}
+            try{return m.invoke(real,a);}catch(java.lang.reflect.InvocationTargetException e){throw e.getCause();}
+        });
+        restarted=new WorkflowService(properties,json,generation,segmentation,stickers,transparency,repository,new WorkflowFiles(properties,json,slow),recognition,garments,modelPolicy,30,60000);
+        org.springframework.test.util.ReflectionTestUtils.setField(restarted,"processingDb",testDb);
+        var other=restarted.submit(UUID.randomUUID(),request(),null);var extra=new ArrayList<UUID>();
+        UUID uploading=UUID.randomUUID();var upload=new Request(0d,null,null,List.of(new Step(Type.ENSURE_TRANSPARENCY,null,null,SegmentationEngine.Method.U2NET,TransparencyService.Policy.AUTO),new Step(Type.STICKER,null,null,null)));
+        var pool=Executors.newSingleThreadExecutor();
+        try {
+            var pending=pool.submit(()->restarted.submit(uploading,upload,image()));
+            if(!entered.await(5,TimeUnit.SECONDS)){try{pending.get(1,TimeUnit.SECONDS);}catch(ExecutionException e){throw new AssertionError("the upload failed before storage",e.getCause());}fail("the upload did not reach storage");}
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(2),()->{
+                assertEquals(Status.QUEUED,restarted.get(other.id()).status());
+                assertEquals(other.id(),restarted.submit(other.id(),request(),null).id());
+                extra.add(restarted.submit(UUID.randomUUID(),request(),null).id());
+            },"reads and submissions wait for no upload");
+            assertFalse(repository.exists(uploading),"the row follows the stored pictures");
+            release.countDown();
+            assertEquals(uploading,pending.get(10,TimeUnit.SECONDS).id());
+            assertEquals(uploading,restarted.submit(uploading,upload,image()).id(),"the same key returns the same task");
+        } finally {
+            release.countDown();pool.shutdownNow();
+            // The database outlives this context: queued jobs left here would run in the next test.
+            restarted.cancel(other.id());for(var id:extra)restarted.cancel(id);if(repository.exists(uploading))restarted.cancel(uploading);
+        }
+    }
     @Test void cancellationDuringGenerationRetainsLateOutputButSkipsPostprocessing() throws Exception {
         var entered=new CountDownLatch(1);var release=new CountDownLatch(1);byte[] png=image();
         when(generation.generate(any(),isNull())).thenAnswer(i->{entered.countDown();release.await(5,TimeUnit.SECONDS);

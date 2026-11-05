@@ -57,9 +57,9 @@ public class OutfitRepository {
     }
 
     public List<View> list(String owner) {
-        return jdbc.query("SELECT id,name,revision,created_at_ms,updated_at_ms,scene_version,scene_json FROM outfit WHERE owner_username=? ORDER BY updated_at_ms DESC,id DESC",
+        return views(jdbc.query("SELECT id,name,revision,created_at_ms,updated_at_ms,scene_version,scene_json FROM outfit WHERE owner_username=? ORDER BY updated_at_ms DESC,id DESC",
                 (rs, n) -> new OutfitRow(UUID.fromString(rs.getString(1)), rs.getString(2), rs.getLong(3),
-                        rs.getLong(4), rs.getLong(5), rs.getInt(6), rs.getString(7)), owner).stream().map(row -> view(row, owner)).toList();
+                        rs.getLong(4), rs.getLong(5), rs.getInt(6), rs.getString(7)), owner), owner);
     }
 
     public View get(UUID id, String owner) {
@@ -127,14 +127,44 @@ public class OutfitRepository {
         return rows.getFirst();
     }
 
-    private View view(OutfitRow row, String owner) {
-        Scene stored;
-        try {
-            stored = json.readValue(row.sceneJson(), Scene.class);
-        } catch (JacksonException exception) {
-            throw new ProcessingException(HttpStatus.INTERNAL_SERVER_ERROR, "OUTFIT_DATA_INVALID", "搭配数据暂时无法读取。");
+    private View view(OutfitRow row, String owner) { return views(List.of(row), owner).getFirst(); }
+
+    /**
+     * Issue #198: the current state of every garment image in these outfits comes from one query (the same conditions as
+     * ASSET_SQL per pair), instead of one query per element of every outfit in the list.
+     */
+    private List<View> views(List<OutfitRow> rows, String owner) {
+        var scenes = new ArrayList<Scene>(rows.size());
+        for (var row : rows) {
+            try { scenes.add(json.readValue(row.sceneJson(), Scene.class)); }
+            catch (JacksonException exception) {
+                throw new ProcessingException(HttpStatus.INTERNAL_SERVER_ERROR, "OUTFIT_DATA_INVALID", "搭配数据暂时无法读取。");
+            }
         }
-        return new View(row.id(), row.name(), row.revision(), row.created(), row.updated(), refreshStatus(stored, owner));
+        var current = currentAssets(scenes, owner);
+        var out = new ArrayList<View>(rows.size());
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.get(i);
+            out.add(new View(row.id(), row.name(), row.revision(), row.created(), row.updated(), refreshStatus(scenes.get(i), owner, current)));
+        }
+        return out;
+    }
+    private static String pair(UUID garmentId, UUID assetId) { return garmentId + "|" + assetId; }
+    private Map<String, AssetRow> currentAssets(List<Scene> scenes, String owner) {
+        var garments = new LinkedHashSet<String>(); var assets = new LinkedHashSet<String>();
+        for (var scene : scenes) for (var item : scene.elements()) if (!"PERSON_PART".equals(item.kind())) {
+            garments.add(item.garmentId().toString()); assets.add(item.assetId().toString());
+        }
+        var out = new HashMap<String, AssetRow>();
+        if (garments.isEmpty()) return out;
+        var args = new ArrayList<Object>(assets); args.addAll(garments); args.add(owner);
+        jdbc.query("SELECT g.id,a.id,g.owner_username,g.closet_status,g.display_asset_id,g.revision,j.id,a.file_name,a.width,a.height,a.kind "
+                + "FROM garment g JOIN image_asset a ON a.id IN (" + String.join(",", Collections.nCopies(assets.size(), "?")) + ") JOIN workflow_job j ON j.id=a.job_id "
+                + "WHERE g.id IN (" + String.join(",", Collections.nCopies(garments.size(), "?")) + ") AND g.owner_username=? AND (j.garment_id=g.id OR (g.preset_id IS NOT NULL AND j.owner_username='" + com.smartcloset.security.PresetOwner.USERNAME + "' "
+                + "AND a.id IN (g.source_asset_id,g.display_asset_id,(SELECT p.display_asset_id FROM preset_garment p WHERE p.id=g.preset_id))))",
+                rs -> { out.put(rs.getString(1) + "|" + rs.getString(2), new AssetRow(rs.getString(3), rs.getString(4), rs.getString(5), rs.getLong(6),
+                        rs.getString(7), rs.getString(8), rs.getInt(9), rs.getInt(10), rs.getString(11))); }, args.toArray());
+        return out;
     }
 
     private Scene snapshot(SceneWrite scene, String owner) {
@@ -164,7 +194,7 @@ public class OutfitRepository {
         return new Scene(SCENE_VERSION, List.copyOf(result));
     }
 
-    private Scene refreshStatus(Scene stored, String owner) {
+    private Scene refreshStatus(Scene stored, String owner, Map<String, AssetRow> assets) {
         var result = new ArrayList<Item>(stored.elements().size());
         for (Item item : stored.elements()) {
             if ("PERSON_PART".equals(item.kind())) {
@@ -174,10 +204,7 @@ public class OutfitRepository {
                         item.cropX(), item.cropY(), item.cropWidth(), item.cropHeight(), item.elementId(), "PERSON_PART", part.id(), part.version(), Boolean.TRUE.equals(item.flipX()), Boolean.TRUE.equals(item.freeStretch())));
                 continue;
             }
-            AssetRow current = jdbc.query(ASSET_SQL,
-                    (rs, n) -> new AssetRow(rs.getString(1), rs.getString(2), rs.getString(3), rs.getLong(4),
-                            rs.getString(5), rs.getString(6), rs.getInt(7), rs.getInt(8), rs.getString(9)),
-                    item.assetId().toString(), item.garmentId().toString(), owner).stream().findFirst()
+            AssetRow current = Optional.ofNullable(assets.get(pair(item.garmentId(), item.assetId())))
                     .orElseThrow(() -> new ProcessingException(HttpStatus.NOT_FOUND, "OUTFIT_ASSET_NOT_FOUND", "搭配中的衣物图片已不可用，请重新选择。"));
             result.add(new Item(item.garmentId(), item.assetId(), item.role(), item.x(), item.y(), item.width(), item.height(),
                     item.rotation(), item.zIndex(), item.garmentLabel(), item.garmentRevision(), item.assetUrl(),

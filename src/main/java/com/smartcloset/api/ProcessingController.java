@@ -12,19 +12,30 @@ public class ProcessingController {
  private final ProcessingStore store;private final ProcessingExecutor executor;private final com.smartcloset.intake.QuickIntakeService quick;private final com.smartcloset.security.QuotaPolicy quotas;
  public ProcessingController(ProcessingStore store,ProcessingExecutor executor,com.smartcloset.intake.QuickIntakeService quick,com.smartcloset.security.QuotaPolicy quotas){this.store=store;this.executor=executor;this.quick=quick;this.quotas=quotas;}
  private ProcessingStore.Task own(String id){var task=store.get(id);if(!Objects.equals(task.owner(),ClosetIdentity.username()))throw new ProcessingException(HttpStatus.NOT_FOUND,"TASK_NOT_FOUND","任务不存在。");return task;}
- @GetMapping("/api/processing/tasks") public Object tasks(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="100") int size){return Map.of("items",store.list(ClosetIdentity.username(),page,size).stream().map(this::view).toList());}
+ @GetMapping("/api/processing/tasks") public Object tasks(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="100") int size){
+  var tasks=store.list(ClosetIdentity.username(),page,size);
+  // Issue #198: the garment of every workflow task and the newest job of every failed one's garment, two queries for the page.
+  var ids=tasks.stream().filter(t->Set.of("WORKFLOW","QUICK").contains(t.kind())).map(ProcessingStore.Task::businessId).distinct().toList();
+  var jobs=new HashMap<String,Object[]>();
+  if(!ids.isEmpty())store.db().query("SELECT id,garment_id,created_at_ms FROM workflow_job WHERE id IN ("+String.join(",",Collections.nCopies(ids.size(),"?"))+")",
+   rs->{jobs.put(rs.getString(1),new Object[]{rs.getString(2),rs.getLong(3)});},ids.toArray());
+  var failedGarments=tasks.stream().filter(t->Set.of("FAILED","UNKNOWN").contains(t.status())).map(t->jobs.get(t.businessId())).filter(j->j!=null&&j[0]!=null).map(j->(String)j[0]).distinct().toList();
+  var newest=new HashMap<String,Long>();
+  if(!failedGarments.isEmpty())store.db().query("SELECT garment_id,MAX(created_at_ms) FROM workflow_job WHERE garment_id IN ("+String.join(",",Collections.nCopies(failedGarments.size(),"?"))+") GROUP BY garment_id",
+   rs->{newest.put(rs.getString(1),rs.getLong(2));},failedGarments.toArray());
+  return Map.of("items",tasks.stream().map(t->view(t,jobs,newest)).toList());
+ }
  /**
   * The user's queue also says which garment a step belongs to (so the page can open it), whether "check returned result"
   * can actually work, and whether a newer job for the same garment already replaced a failed one (then it is history).
   */
- private Map<String,Object> view(ProcessingStore.Task t){
+ private Map<String,Object> view(ProcessingStore.Task t,Map<String,Object[]> jobs,Map<String,Long> newest){
   var out=new LinkedHashMap<String,Object>();out.put("id",t.id());out.put("kind",t.kind());out.put("businessId",t.businessId());out.put("stage",t.stage());out.put("owner",t.owner());out.put("pool",t.pool());out.put("account",t.account());out.put("status",t.status());out.put("createdAt",t.createdAt());out.put("waitReason",t.waitReason());out.put("error",t.error());
   String garment=null;boolean superseded=false;
-  if(Set.of("WORKFLOW","QUICK").contains(t.kind())){
-   var rows=store.db().query("SELECT garment_id,created_at_ms FROM workflow_job WHERE id=?",(r,n)->new Object[]{r.getString(1),r.getLong(2)},t.businessId());
-   if(!rows.isEmpty()&&rows.getFirst()[0]!=null){garment=(String)rows.getFirst()[0];
-    if(Set.of("FAILED","UNKNOWN").contains(t.status()))superseded=store.db().queryForObject("SELECT COUNT(*) FROM workflow_job WHERE garment_id=? AND created_at_ms>? AND id<>?",Integer.class,garment,rows.getFirst()[1],t.businessId())>0;}
-  }
+  var job=Set.of("WORKFLOW","QUICK").contains(t.kind())?jobs.get(t.businessId()):null;
+  if(job!=null&&job[0]!=null){garment=(String)job[0];
+   // A job created later for the same garment replaced this failed one (the same as "a newer job exists").
+   if(Set.of("FAILED","UNKNOWN").contains(t.status()))superseded=newest.getOrDefault(garment,Long.MIN_VALUE)>(Long)job[1];}
   out.put("garmentId",garment);out.put("superseded",superseded);
   out.put("reconcilable",Set.of("FAILED","UNKNOWN").contains(t.status())&&(t.pool().equals("CPU")||quick.canReconcileResult(t)));
   return out;

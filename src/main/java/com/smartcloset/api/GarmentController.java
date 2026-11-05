@@ -43,7 +43,10 @@ public class GarmentController {
         var drafts = garments.listCloset(ClosetIdentity.username(), "DRAFT", "", "", "", "", page, size);
         return java.util.stream.Stream.concat(active.items().stream(), drafts.items().stream()).toList();
     }
-    @GetMapping("/garments/{id}") public GarmentRepository.View get(@PathVariable UUID id) { ownership.garment(id); return garments.get(id); }
+    /** Issue #198: the page view reads without FOR UPDATE; a garment that is gone still answers 404 through get(). */
+    @GetMapping("/garments/{id}") public GarmentRepository.View get(@PathVariable UUID id) {
+        ownership.garment(id); return garments.views(List.of(id)).stream().findFirst().orElseGet(() -> garments.get(id));
+    }
     @PatchMapping("/garments/{id}/metadata") public GarmentRepository.View edit(@PathVariable UUID id, @RequestBody GarmentRepository.Edit request) { ownership.garment(id); return garments.edit(id, request); }
     @PatchMapping("/garments/{id}") public GarmentRepository.View basic(@PathVariable UUID id,@RequestBody GarmentRepository.BasicEdit request){ownership.garment(id);return garments.editBasic(ClosetIdentity.username(),id,request);}
     @PostMapping("/garments/{id}/display-image") public GarmentRepository.View select(@PathVariable UUID id, @RequestBody GarmentRepository.SelectImage request) throws IOException {

@@ -26,6 +26,12 @@ public class S3BlobStore implements BlobStore {
     /** Remembered versions, so a thumbnail request does not cost a HEAD; puts and deletes here keep them current. */
     private static final int VERSIONS = 20_000;
     private static final long VERSION_TTL_MS = Duration.ofHours(1).toMillis();
+    /**
+     * Issue #198: absence is remembered too, briefly (a null version), so a page that asks about the same missing object
+     * on every poll (quick-intake result receipts of failed tasks) does not HEAD the bucket each time. Puts and deletes
+     * here replace the entry at once; only an object written by another process can stay unseen, for at most this long.
+     */
+    private static final long ABSENT_TTL_MS = Duration.ofSeconds(60).toMillis();
     private record Remembered(String version, long atMs) {}
     private final Map<String, Remembered> versions = java.util.Collections.synchronizedMap(new LinkedHashMap<>(256, .75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Remembered> eldest) { return size() > VERSIONS; }
@@ -66,16 +72,17 @@ public class S3BlobStore implements BlobStore {
         return response.body();
     }
 
-    @Override public boolean exists(String key) throws IOException { return head(key) != null; }
+    /** From the remembered versions like {@link #version}; it used to HEAD the bucket on every call. */
+    @Override public boolean exists(String key) throws IOException { return version(key) != null; }
 
-    /** The content hash the upload recorded, else the size: remembered for an hour, otherwise one HEAD. */
+    /** The content hash the upload recorded, else the size: remembered for an hour (absence for a minute), otherwise one HEAD. */
     @Override public String version(String key) throws IOException {
         var remembered = versions.get(key);
-        if (remembered != null && clock.millis() - remembered.atMs() < VERSION_TTL_MS) return remembered.version();
+        if (remembered != null && clock.millis() - remembered.atMs() < (remembered.version() == null ? ABSENT_TTL_MS : VERSION_TTL_MS)) return remembered.version();
         var head = head(key);
-        if (head == null) { versions.remove(key); return null; }
-        String version = head.sha256() != null ? head.sha256() : String.valueOf(head.size());
-        versions.put(key, new Remembered(version, clock.millis()));
+        String version = head == null ? null : head.sha256() != null ? head.sha256() : String.valueOf(head.size());
+        // A put or delete that finished while this HEAD was out already left the newer entry; keep that one.
+        synchronized (versions) { if (versions.get(key) == remembered) versions.put(key, new Remembered(version, clock.millis())); }
         return version;
     }
 
