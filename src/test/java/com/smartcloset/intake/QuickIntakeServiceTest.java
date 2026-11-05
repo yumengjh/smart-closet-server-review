@@ -61,6 +61,25 @@ class QuickIntakeServiceTest {
    assertEquals(created.garmentId(),quick.create(key,option,photo()).garmentId(),"the same upload key returns the same intake");
   }finally{release.countDown();org.springframework.test.util.ReflectionTestUtils.setField(target,"store",real);pool.shutdownNow();}
  }
+ /** Issue #197: a quick intake saved as 种草 enters the closet as WANTED, in both admission modes, and can be switched afterwards. */
+ @Test void wantedIntakeEntersAsWantedAndCanBeSwitched()throws Exception{
+  byte[] source=photo();
+  var immediate=quick.create(UUID.randomUUID(),new QuickIntakeService.Options("UPLOAD_READY",null,null,false,true),source);
+  assertEquals("WANTED",immediate.garment().status());assertTrue(immediate.wanted());
+  var owned=quick.wanted(immediate.intakeId(),false);assertEquals("ACTIVE",owned.garment().status());assertFalse(owned.wanted());
+  assertEquals("WANTED",quick.wanted(immediate.intakeId(),true).garment().status());
+  var later=quick.create(UUID.randomUUID(),new QuickIntakeService.Options("BASE_READY",null,null,false,true),photo());
+  assertEquals("DRAFT",later.garment().status());
+  for(int i=0;i<120&&quick.get(later.intakeId()).garment().status().equals("DRAFT");i++)Thread.sleep(25);
+  assertEquals("WANTED",quick.get(later.intakeId()).garment().status());
+  // Changing the wish before admission decides how it enters; the default stays owned.
+  var draft=quick.create(UUID.randomUUID(),new QuickIntakeService.Options("BASE_READY",null,null,true),photo());
+  assertFalse(draft.wanted());assertTrue(quick.wanted(draft.intakeId(),true).wanted());assertEquals("DRAFT",quick.get(draft.intakeId()).garment().status());
+  // The same upload key with a different choice is a different request.
+  var key=UUID.randomUUID();quick.create(key,new QuickIntakeService.Options("UPLOAD_READY",null,null,false),source);
+  assertThrows(ProcessingException.class,()->quick.create(key,new QuickIntakeService.Options("UPLOAD_READY",null,null,false,true),source));
+  login("another-user");assertThrows(ProcessingException.class,()->quick.wanted(immediate.intakeId(),false));
+ }
  @Test void markerFreezesPerPhotoAndOtherPhotosContinue()throws Exception{
   var marked=quick.create(UUID.randomUUID(),new QuickIntakeService.Options("BASE_READY",null,null,true),photo());var other=quick.create(UUID.randomUUID(),null,photo());
   for(int i=0;i<120&&(quick.get(other.intakeId()).garment().status().equals("DRAFT")||quick.get(marked.intakeId()).garment().status().equals("DRAFT"));i++)Thread.sleep(25);
