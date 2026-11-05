@@ -91,10 +91,15 @@ public class WorkflowRepository {
         var q = new QueryWrapper<JobRow>().eq(owner != null, "owner_username", owner).eq(status != null, "status", status == null ? null : status.name())
                 .orderByDesc("created_at_ms", "id");
         var result = jobs.selectPage(new Page<JobRow>(page, size), q);
+        // Issue #198: step counts of the whole page in one grouped query instead of two counts per job.
+        var done = new HashMap<String, Integer>(); var all = new HashMap<String, Integer>();
+        var ids = result.getRecords().stream().map(r -> r.id).toList();
+        if (!ids.isEmpty()) jdbc.query("SELECT job_id,COUNT(*),SUM(CASE WHEN status='SUCCEEDED' THEN 1 ELSE 0 END) FROM workflow_step WHERE job_id IN ("
+                + String.join(",", Collections.nCopies(ids.size(), "?")) + ") GROUP BY job_id",
+                rs -> { all.put(rs.getString(1), rs.getInt(2)); done.put(rs.getString(1), rs.getInt(3)); }, ids.toArray());
         var items = result.getRecords().stream().map(r -> new Summary(UUID.fromString(r.id), Status.valueOf(r.status),
                 instant(r.createdAtMs), instant(r.updatedAtMs), r.outputUrl,
-                steps.selectCount(new QueryWrapper<StepRow>().eq("job_id", r.id).eq("status", "SUCCEEDED")).intValue(),
-                steps.selectCount(new QueryWrapper<StepRow>().eq("job_id", r.id)).intValue(), r.requiresReview == 1,
+                done.getOrDefault(r.id, 0), all.getOrDefault(r.id, 0), r.requiresReview == 1,
                 uuid(r.selectedAssetId), uuid(r.parentJobId))).toList();
         return new History(items, result.getTotal(), page, size);
     }
