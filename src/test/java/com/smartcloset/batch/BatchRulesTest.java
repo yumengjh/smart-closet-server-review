@@ -19,6 +19,17 @@ class BatchRulesTest {
     }
     static Map<String,Object> item(double visible,boolean key,int marker) {return Map.of("result",result(),"visibleFraction",visible,"keyDetailsVisible",key,"reason","遮挡判断","markerIndex",marker);}
     static Source source() {return new Source(UUID.randomUUID(),"自拍","original","preview","hash","hash","a.jpg","b.png",0,100,100);}
+    @Test void splittingGeneratedAtlasesKeepsLabelsAndGivesEachPieceItsOwnId() throws Exception {
+        var image=new BufferedImage(200,100,BufferedImage.TYPE_INT_RGB);
+        var label=com.smartcloset.generation.AigcLabel.newLabel("test-provider","test-model");
+        var atlas=com.smartcloset.generation.AigcLabel.embed(BatchImages.png(image),label);
+        var parts=BatchImages.split(atlas,2,"200x100");
+        var ids=new HashSet<String>();
+        for(var part:parts){var read=com.smartcloset.generation.AigcLabel.read(part).orElseThrow();assertEquals(label.provider(),read.provider());assertEquals(label.model(),read.model());assertEquals(label.generatedAt(),read.generatedAt());assertNotEquals(label.produceId(),read.produceId());ids.add(read.produceId());}
+        assertEquals(2,ids.size());
+        assertEquals(label,com.smartcloset.generation.AigcLabel.read(BatchImages.split(atlas,1,"200x100").getFirst()).orElseThrow());
+        assertTrue(com.smartcloset.generation.AigcLabel.read(BatchImages.split(BatchImages.png(image),2,"200x100").getFirst()).isEmpty(),"ordinary photos are not labelled");
+    }
     @Test void smartThresholdAndKeyDetailsDifferFromCompletionModes() {
         var detector=new BatchRecognition(new RecognitionSchema(json),json);var source=source();
         var raw=json.valueToTree(Map.of("items",List.of(item(.79,true,-1),item(.8,true,-1),item(.95,false,-1))));

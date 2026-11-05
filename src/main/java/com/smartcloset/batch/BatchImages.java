@@ -52,7 +52,7 @@ public final class BatchImages {
         var image = read(bytes); var dims=expectedSize.split("x");
         int w=Integer.parseInt(dims[0]),h=Integer.parseInt(dims[1]);
         // A single garment has no grid boundary. Preserve the provider's native pixels.
-        if(count==1) return List.of(png(image));
+        if(count==1) return List.of(com.smartcloset.generation.AigcLabel.preserve(bytes,png(image)));
         // Providers may return a uniformly scaled image. Slot identity depends on
         // proportions, not on matching the requested pixel count exactly.
         double ratio=(double)image.getWidth()/image.getHeight(),expectedRatio=(double)w/h;
@@ -64,7 +64,7 @@ public final class BatchImages {
             int col=i%grid.columns(),row=i/grid.columns();
             int left=col*image.getWidth()/grid.columns(),right=(col+1)*image.getWidth()/grid.columns();
             int top=row*image.getHeight()/grid.rows(),bottom=(row+1)*image.getHeight()/grid.rows();
-            results.add(png(image.getSubimage(left,top,right-left,bottom-top)));
+            results.add(com.smartcloset.generation.AigcLabel.crop(bytes,png(image.getSubimage(left,top,right-left,bottom-top))));
         }
         return results;
     }
