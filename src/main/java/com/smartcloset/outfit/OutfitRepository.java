@@ -152,7 +152,8 @@ public class OutfitRepository {
                             rs.getString(5), rs.getString(6), rs.getInt(7), rs.getInt(8), rs.getString(9)),
                     item.assetId().toString(), item.garmentId().toString(), owner).stream().findFirst()
                     .orElseThrow(() -> new ProcessingException(HttpStatus.NOT_FOUND, "OUTFIT_ASSET_NOT_FOUND", "搭配中的衣物图片已不可用，请重新选择。"));
-            if (!"ACTIVE".equals(asset.status())) throw new ProcessingException(HttpStatus.CONFLICT, "OUTFIT_GARMENT_NOT_ACTIVE", "只能把已入柜的衣物加入搭配。");
+            if (!"ACTIVE".equals(asset.status())) throw new ProcessingException(HttpStatus.CONFLICT, "OUTFIT_GARMENT_NOT_ACTIVE",
+                com.smartcloset.garment.GarmentRepository.WANTED.equals(asset.status()) ? "种草的衣物还没买，买到并标为已拥有后才能加入搭配。" : "只能把已入柜的衣物加入搭配。");
             String assetUrl = "/api/workflows/" + asset.jobId() + "/files/" + asset.fileName();
             result.add(new Item(item.garmentId(), item.assetId(), item.role(), item.x(), item.y(), item.width(), item.height(),
                     item.rotation(), item.zIndex(), item.garmentLabel().strip(), asset.garmentRevision(), assetUrl,
