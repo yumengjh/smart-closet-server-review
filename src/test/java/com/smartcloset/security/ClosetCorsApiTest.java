@@ -44,7 +44,8 @@ class ClosetCorsApiTest {
     void cors(HttpResponse<String> response) {
         assertEquals(ORIGIN, response.headers().firstValue("access-control-allow-origin").orElseThrow());
         assertEquals("true", response.headers().firstValue("access-control-allow-credentials").orElseThrow());
-        assertTrue(response.headers().allValues("vary").stream().anyMatch(v -> v.contains("Origin")));
+        // Field names are case-insensitive; with compression on, Tomcat folds the list into one lower-case value (#198).
+        assertTrue(response.headers().allValues("vary").stream().anyMatch(v -> v.toLowerCase(java.util.Locale.ROOT).contains("origin")), response.headers().allValues("vary").toString());
     }
     HttpResponse<String> post(String path, Object body, boolean withCsrf) throws Exception {
         var request = request(path).header("Content-Type", "application/json");
