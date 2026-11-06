@@ -54,6 +54,16 @@ public class StoredMedia {
     /** Own photos, person baselines and try-on renders: never cached. */
     public ResponseEntity<?> personal(String key) throws IOException { return serve(key, true); }
 
+    /** Explicit downloads are served here so bucket/CDN redirects cannot bypass the visible AI label. */
+    public ResponseEntity<?> download(String key) throws IOException {
+        byte[] bytes = store.get(key);
+        if (bytes == null) throw missing();
+        var type = MediaType.parseMediaType(BlobStore.contentType(key));
+        var name = MediaType.IMAGE_JPEG.equals(type) ? "image.jpg" : "image.png";
+        return ok(type, true).header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + name + "\"")
+                .body(com.smartcloset.generation.AigcLabel.visible(bytes));
+    }
+
     private ResponseEntity<?> serve(String key, boolean personal) throws IOException {
         var type = MediaType.parseMediaType(BlobStore.contentType(key));
         if (store instanceof LocalBlobStore local && !personal) {

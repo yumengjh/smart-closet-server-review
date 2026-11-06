@@ -69,8 +69,10 @@ public class WorkflowController {
         return workflows.review(id, assetId, request);
     }
     @GetMapping("/workflows/{id}/files/{name}")
-    public ResponseEntity<?> file(@PathVariable UUID id, @PathVariable String name, @RequestParam(required = false) Integer w) throws IOException {
+    public ResponseEntity<?> file(@PathVariable UUID id, @PathVariable String name, @RequestParam(required = false) Integer w,
+            @RequestParam(defaultValue = "false") boolean download) throws IOException {
         ownership.workflowRead(id);
-        return media.shared(workflows.file(id, name), w);
+        var key = workflows.file(id, name);
+        return download ? media.download(key) : media.shared(key, w);
     }
 }
