@@ -48,6 +48,21 @@ class ProcessingInfrastructureTest {
  @Test void unsentRefundSentUnknownAndRetryChargeAreAtomic() {
   String owner=user();var t=task(owner);String first=store.attempt(t,1);assertNotNull(first);store.finishAttempt(first,"CANCELLED",null);assertEquals(0,quota(owner));String sent=store.attempt(t,1);store.dispatched(sent);store.finishAttempt(sent,"UNKNOWN","network uncertainty");assertEquals(1,quota(owner));String next=store.attempt(t,1);store.dispatched(next);store.finishAttempt(next,"SUCCEEDED",null);assertEquals(1,quota(owner));
  }
+ @Test void dispatchedImageCallsAreRecordedAsFreeUsageAndUnsentOnesAreNot() {
+  String owner=user();var t=task(owner);
+  String unsent=store.attempt(t,1);store.finishAttempt(unsent,"CANCELLED",null);
+  String ok=store.attempt(t,1);assertNotNull(ok);store.dispatched(ok);store.finishAttempt(ok,"SUCCEEDED",null);store.finishAttempt(ok,"SUCCEEDED",null);
+  var t2=task(owner);String bad=store.attempt(t2,1);assertNotNull(bad);store.dispatched(bad);store.finishAttempt(bad,"FAILED","upstream");
+  var rows=store.db().queryForList("SELECT ref_id,source,failed,units_in FROM billing_usage WHERE owner_username=? AND tier='image.standard' ORDER BY failed",owner);
+  assertEquals(2,rows.size(),rows.toString());assertEquals(ok,rows.get(0).get("REF_ID"));assertEquals("FREE",rows.get(0).get("SOURCE"));assertEquals(0,((Number)rows.get(0).get("FAILED")).intValue());
+  assertEquals(bad,rows.get(1).get("REF_ID"));assertEquals(1,((Number)rows.get(1).get("FAILED")).intValue());
+ }
+ @Test void aFailingUsageRecorderNeverBreaksFinishingAnAttempt() {
+  String owner=user();var t=task(owner);String a=store.attempt(t,1);store.dispatched(a);
+  store.db().execute("ALTER TABLE billing_usage RENAME TO billing_usage_off");
+  try{store.finishAttempt(a,"SUCCEEDED",null);assertNotNull(store.get(t.id()));assertEquals("SUCCEEDED",store.db().queryForObject("SELECT status FROM execution_attempt WHERE id=?",String.class,a));}
+  finally{store.db().execute("ALTER TABLE billing_usage_off RENAME TO billing_usage");}
+ }
  @Test void interruptedUnsentIsQueuedAndSentIsUnknownWithoutReplay() {
   String owner=user();var safe=task(owner);store.claim(safe);String s=store.attempt(safe,1);var uncertain=task(owner);store.claim(uncertain);String u=store.attempt(uncertain,1);store.dispatched(u);store.recover();assertEquals("QUEUED",store.get(safe.id()).status());assertEquals("UNKNOWN",store.get(uncertain.id()).status());assertEquals(1,quota(owner));assertNotNull(s);
  }
