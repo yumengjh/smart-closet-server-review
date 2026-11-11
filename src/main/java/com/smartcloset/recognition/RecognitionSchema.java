@@ -9,11 +9,12 @@ import static com.smartcloset.recognition.Recognition.*;
 
 @Component
 public class RecognitionSchema {
-    public static final String VERSION = "garment-v8";
-    public static boolean requiresTarget(String version) { return Set.of("garment-v3", "garment-v4", "garment-v5", "garment-v6", "garment-v7", VERSION).contains(Objects.toString(version, "")); }
+    public static final String VERSION = "garment-v9";
+    public static boolean requiresTarget(String version) { return Set.of("garment-v3", "garment-v4", "garment-v5", "garment-v6", "garment-v7", "garment-v8", VERSION).contains(Objects.toString(version, "")); }
     /** Drawing style of the recognised image itself (D29): read in the same call, so no extra quota. */
     public static final List<String> IMAGE_STYLES = List.of("PHOTO", "ILLUSTRATION", "SKETCH", "OTHER");
     public record Field(String key, String label, List<String> options, boolean multiple, boolean suggestion) {}
+    public static final Set<String> DESCRIPTIVE_FIELDS = Set.of("warmthLevel", "materialFamily", "exposure", "visualWeight");
     public static final List<Field> FIELDS = List.of(
         field("category", "品类", false, false, "T恤,衬衫,卫衣,毛衣,背心,吊带,马甲,开衫,夹克,牛仔外套,西装外套,大衣,羽绒服,连衣裙,背带裙,背带裤,半身裙,长裤,牛仔裤,短裤,连体衣,运动鞋,靴子,凉鞋,帽子,棒球帽,贝雷帽,渔夫帽,手提包,斜挎包,背包,围巾,腰带,袜子,眼镜,上装,下装,其他衣物"),
         // garment-v8 (issue #91): the kinds under the category (长裤 → 西裤 / 运动裤 / 阔腿裤 …), a visible fact or unknown.
@@ -29,6 +30,10 @@ public class RecognitionSchema {
         field("texture", "表面纹理", true, false, "平滑,针织纹理,牛仔纹理,绒面感,皮革感,光泽,蕾丝,网眼,其他"),
         field("fit", "版型建议（需核对）", false, true, "修身,合体,宽松,廓形"),
         field("thickness", "厚薄线索（需核对）", false, true, "薄,常规,厚"),
+        field("warmthLevel", "保暖等级（需核对）", false, true, "1,2,3,4,5"),
+        field("materialFamily", "面料大类（需核对）", false, true, "针织,梭织,牛仔,皮革,羽绒,毛呢,雪纺纱,运动速干,其他"),
+        field("exposure", "露肤程度（需核对）", false, true, "低,中,高"),
+        field("visualWeight", "视觉重量（需核对）", false, true, "轻,中,重"),
         field("wearingModes", "穿着用途建议（需核对）", true, true, "可作内搭,可作外搭,适合单穿"),
         field("styles", "风格建议", true, true, "休闲,运动,通勤,正式,复古,甜美,户外"),
         field("seasons", "季节建议", true, true, "春,夏,秋,冬"),
@@ -41,7 +46,7 @@ public class RecognitionSchema {
         field("visibleText", "可见文字", true, false, "")
     );
     /** Fields added after garment-v6 that older outputs lack (genderFit since v7, subtype since v8). */
-    static final Set<String> OPTIONAL_LEGACY = Set.of("genderFit", "subtype");
+    static final Set<String> OPTIONAL_LEGACY = Set.of("genderFit", "subtype", "warmthLevel", "materialFamily", "exposure", "visualWeight");
     private final ObjectMapper json;
     public RecognitionSchema(ObjectMapper json) { this.json = json; }
     private static Field field(String key, String label, boolean multiple, boolean suggestion, String options) {
@@ -57,6 +62,7 @@ public class RecognitionSchema {
             Map<String, Object> item = Map.of("type", "string", "description", f.options().isEmpty()
                 ? "依据照片填写，无法确定时留空。"
                 : "常见示例：" + String.join("、", f.options()) + "。示例不是限制，可以填写更准确的新名称。");
+            if (DESCRIPTIVE_FIELDS.contains(f.key())) item = Map.of("type", "string", "enum", f.options());
             attrs.put(f.key(), object(Map.of("values", Map.of("type", "array", "items", item, "maxItems", f.multiple() ? 12 : 1),
                 "status", Map.of("type", "string", "enum", Arrays.stream(State.values()).filter(state -> state != (f.suggestion() ? State.OBSERVED : State.INFERRED)).map(Enum::name).toList()), "evidence", Map.of("type", "string", "minLength", 1, "maxLength", 600))));
         }
@@ -110,7 +116,7 @@ public class RecognitionSchema {
                     if (!f.suggestion() && state == State.INFERRED) throw new IllegalArgumentException();
                     result.put(f.key(), new Attribute(List.copyOf(list), state, evidence));
                 } catch (IllegalArgumentException | NullPointerException | ProcessingException invalid) {
-                    if (!Set.of("fit", "thickness", "wearingModes", "genderFit", "subtype").contains(f.key())) throw invalid;
+                    if (!OPTIONAL_LEGACY.contains(f.key()) && !Set.of("fit", "thickness", "wearingModes").contains(f.key())) throw invalid;
                     // Optional visual suggestions cannot invalidate otherwise usable recognition.
                     // Do not repair an unsupported inference into a claimed observed fact.
                     result.put(f.key(), new Attribute(List.of(), State.UNKNOWN, "建议格式或依据不可靠，已留空，请按实际衣物核对。"));
@@ -184,7 +190,10 @@ public class RecognitionSchema {
     }
     public static List<String> normalizeValues(Field f, List<String> values) {
         validateValues(f, values);
-        return MetadataValues.canonical(f.key(), values);
+        var normalized = MetadataValues.canonical(f.key(), values);
+        if (DESCRIPTIVE_FIELDS.contains(f.key()) && !f.options().containsAll(normalized))
+            throw ProcessingException.invalid("字段值不在允许范围内：" + f.label());
+        return normalized;
     }
     private void keys(JsonNode n, Set<String> expected) {
         if (n == null || !n.isObject() || !new HashSet<>(n.propertyNames()).equals(expected)) throw new IllegalArgumentException();

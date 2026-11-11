@@ -37,7 +37,7 @@ class RecognitionContractTest {
         assertEquals("RECOGNITION_INVALID_OUTPUT",failure.code()); assertTrue(failure.getMessage().contains("没有给出衣物目标"));
     }
     @Test void oldAndNewTargetContractsRemainEnforced() {
-        for (String version : List.of("garment-v3","garment-v4","garment-v5","garment-v6","garment-v7","garment-v8")) assertTrue(RecognitionSchema.requiresTarget(version));
+        for (String version : List.of("garment-v3","garment-v4","garment-v5","garment-v6","garment-v7","garment-v8","garment-v9")) assertTrue(RecognitionSchema.requiresTarget(version));
         assertFalse(RecognitionSchema.requiresTarget("garment-v2")); assertFalse(RecognitionSchema.requiresTarget(null));
     }
     @Test void userTargetDescriptionIsFrozenVersionedDataAndCannotChangeSchema() throws Exception {
@@ -106,4 +106,26 @@ class RecognitionContractTest {
         ((ObjectNode) raw.path("attributes")).set("genderFit", json.valueToTree(Map.of("values", List.of("女款"), "status", "OBSERVED", "evidence", "收腰。")));
         assertEquals(Recognition.State.UNKNOWN, schema.validate(raw, true).attributes().get("genderFit").status(), "a claimed fact about the cut is dropped, not trusted");
     }
+    @Test void descriptiveFieldsAreBoundedSuggestionsAndLegacyOutputsRemainReadable() {
+        var raw = ambiguous("NO_GARMENT"); raw.put("assessment", "NO_GARMENT");
+        var attrs = (ObjectNode) raw.path("attributes");
+        for (String key : RecognitionSchema.DESCRIPTIVE_FIELDS) {
+            attrs.remove(key);
+            assertTrue(RecognitionSchema.field(key).suggestion());
+            assertTrue(schema.schema().path("properties").path("attributes").path("required").toString().contains(key));
+            assertTrue(schema.schema().path("properties").path("attributes").path("properties").path(key)
+                .path("properties").path("values").path("items").has("enum"));
+        }
+        var old = schema.validate(raw, true);
+        for (String key : RecognitionSchema.DESCRIPTIVE_FIELDS) assertEquals(Recognition.State.UNKNOWN, old.attributes().get(key).status());
+        for (String key : RecognitionSchema.DESCRIPTIVE_FIELDS) {
+            var f = RecognitionSchema.field(key);
+            assertThrows(ProcessingException.class, () -> RecognitionSchema.normalizeValues(f, List.of("invalid")));
+            assertEquals(List.of(f.options().getFirst()), RecognitionSchema.normalizeValues(f, List.of(f.options().getFirst())));
+            attrs.set(key, json.valueToTree(Map.of("values", List.of("invalid"), "status", "INFERRED", "evidence", "外观推测")));
+        }
+        var malformed = schema.validate(raw, true);
+        for (String key : RecognitionSchema.DESCRIPTIVE_FIELDS) assertEquals(Recognition.State.UNKNOWN, malformed.attributes().get(key).status());
+    }
+
 }
