@@ -19,6 +19,10 @@ public class QuotaPolicy {
     private final JdbcTemplate jdbc;
     private final AgentProperties agent;
     private final int newAccountHours, newAccountImageLimit, newAccountAgentLimit;
+    /** Issue #221: plan entitlements; absent (tests) or switched off means every limit is exactly as before. */
+    private com.smartcloset.billing.EntitlementService entitlements;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setEntitlements(com.smartcloset.billing.EntitlementService entitlements) { this.entitlements = entitlements; }
     public QuotaPolicy(JdbcTemplate jdbc, AgentProperties agent) { this(jdbc, agent, 0, 0, 0); }
     /**
      * New-account limits (issue #129): for {@code newAccountHours} after a self registration (OPEN or INVITE) the default
@@ -38,11 +42,16 @@ public class QuotaPolicy {
     public int imageDailyLimit(String owner) { var o = overrides(owner).imageDailyLimit(); return o == null ? defaultImageLimit(owner) : o; }
     public int agentDailyLimit(String owner) { var o = overrides(owner).agentDailyLimit(); return o == null ? defaultAgentLimit(owner) : o; }
 
+    /** Order: administrator override (caller) > active entitlement (only raises) > new-account lowering > default. */
     private int defaultImageLimit(String owner) {
-        return isNewAccount(owner) ? Math.min(DEFAULT_IMAGE_DAILY_LIMIT, newAccountImageLimit) : DEFAULT_IMAGE_DAILY_LIMIT;
+        int base = isNewAccount(owner) ? Math.min(DEFAULT_IMAGE_DAILY_LIMIT, newAccountImageLimit) : DEFAULT_IMAGE_DAILY_LIMIT;
+        var lift = entitlements == null ? null : entitlements.lift(owner).imageDailyLimit();
+        return lift == null ? base : Math.max(base, lift);
     }
     private int defaultAgentLimit(String owner) {
-        return isNewAccount(owner) ? Math.min(agent.dailyLimit(), newAccountAgentLimit) : agent.dailyLimit();
+        int base = isNewAccount(owner) ? Math.min(agent.dailyLimit(), newAccountAgentLimit) : agent.dailyLimit();
+        var lift = entitlements == null ? null : entitlements.lift(owner).agentDailyLimit();
+        return lift == null ? base : Math.max(base, lift);
     }
 
     /** True while a self-registered account is younger than the configured hours; read from closet_user so a restart changes nothing. */
