@@ -115,7 +115,7 @@ class WantedGarmentsTest {
         var wanted = new HashSet<String>();
         for (var name : List.of("种草衬衫", "种草半裙", "种草乐福鞋", "种草西裤"))
             wanted.add(garment(owner, "WANTED", name, name.contains("鞋") ? "乐福鞋" : name.contains("半裙") ? "半身裙" : name.contains("西裤") ? "西裤" : "衬衫", "浅蓝色").id().toString());
-        var view = recommendations.recommend(owner, new Intent(Intent.Occasion.DAILY, 20.0, null, null, List.of(), List.of(), List.of(), "", List.of(), List.of(), 3, Map.of("temperatureC", "USER"))
+        var view = recommendations.recommend(owner, Intent.of(Intent.Occasion.DAILY).withTemperature(20.0).withSources(Map.of("temperatureC", "USER"))
             .normalized(java.time.Clock.fixed(java.time.Instant.parse("2026-10-08T02:00:00Z"), java.time.ZoneOffset.UTC)), "TEST");
         assertFalse(view.outfits().isEmpty());
         for (var outfit : view.outfits()) for (var g : outfit.garments()) assertFalse(wanted.contains(g.id()), "种草 garment recommended: " + g.name());

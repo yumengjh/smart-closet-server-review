@@ -144,7 +144,7 @@ class ImageStyleTest {
         var top = garment("卡通白T", Map.of("category", List.of("T恤"), "primaryColor", List.of("白色"), "styles", List.of("休闲")));
         var bottom = garment("牛仔裤", Map.of("category", List.of("牛仔裤"), "primaryColor", List.of("蓝色"), "styles", List.of("休闲")));
         styles.setByUser(owner, top, "ILLUSTRATION"); styles.setByUser(owner, bottom, "PHOTO");
-        var intent = new Intent(Intent.Occasion.DAILY, null, null, null, List.of(), List.of(), List.of(), "", List.of(), List.of(), 1, Map.of());
+        var intent = Intent.of(Intent.Occasion.DAILY).withCount(1);
         var penalised = recommendations.recommend(owner, intent, "TEST");
         assertEquals(1, penalised.outfits().size());
         assertTrue(penalised.outfits().getFirst().warnings().contains("单品图片风格不一致（写实实物与卡通插画）"), penalised.outfits().getFirst().warnings().toString());
