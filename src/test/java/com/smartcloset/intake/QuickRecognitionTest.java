@@ -28,5 +28,14 @@ class QuickRecognitionTest {
   assertTrue(r.issues().stream().anyMatch(i->i.code().equals("TARGET_CLIPPED")));
   assertThrows(ProcessingException.class,()->schema.validate((ObjectNode)response(.99).path("recognition"),true));
  }
+ @Test void quickIntakeReadsTheFourDescriptionsFromItsExistingEnvelope(){
+  var raw=response(.90);
+  var attrs=(ObjectNode)raw.path("recognition").path("attributes");
+  for(var e:Map.of("warmthLevel","3","materialFamily","梭织","exposure","低","visualWeight","中").entrySet())
+   attrs.set(e.getKey(),json.valueToTree(Map.of("values",List.of(e.getValue()),"status","INFERRED","evidence","可见织物与长裤轮廓。")));
+  var parsed=parser.parse(raw);
+  for(String key:RecognitionSchema.DESCRIPTIVE_FIELDS)assertEquals(com.smartcloset.recognition.Recognition.State.INFERRED,parsed.metadata().attributes().get(key).status());
+ }
+
 }
 

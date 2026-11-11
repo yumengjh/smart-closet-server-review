@@ -99,6 +99,8 @@ class RecognitionWorkflowTest {
         if(Set.of("READY","PARTIAL").contains(assessment)){
             attrs.put("category",Map.of("values",List.of("T恤"),"status","OBSERVED","evidence","可见圆领短袖"));
             attrs.put("primaryColor",Map.of("values",List.of(color),"status","OBSERVED","evidence","主体布料颜色"));
+            for (var entry : Map.of("warmthLevel", "2", "materialFamily", "针织", "exposure", "中", "visualWeight", "轻").entrySet())
+                attrs.put(entry.getKey(), Map.of("values", List.of(entry.getValue()), "status", "INFERRED", "evidence", "可见薄织物与短袖轮廓"));
         }
         var fixture = new LinkedHashMap<String,Object>();
         fixture.put("assessment",assessment); fixture.put("attributes",attrs); fixture.put("issues",List.of());
@@ -131,6 +133,23 @@ class RecognitionWorkflowTest {
         assertTrue(updated.overrides().containsKey("brand"));assertEquals(garment.displayAssetId(),updated.displayAssetId());assertEquals(2,updated.runs().size());
         assertThrows(ProcessingException.class,()->garments.edit(garment.id(),new GarmentRepository.Edit(edited.revision(),Map.of(),List.of("primaryColor"))));
         var reset=garments.edit(garment.id(),new GarmentRepository.Edit(updated.revision(),Map.of(),List.of("primaryColor")));assertEquals(List.of("红色"),reset.effective().get("primaryColor"));
+    }
+    @Test void newGarmentsReceiveEditableDescriptionsInOneRecognitionCall() throws Exception {
+        int before = calls.get();
+        var job = await(upload(identify()).id());
+        assertEquals(Status.SUCCEEDED, job.status());
+        assertEquals(before + 1, calls.get());
+        var garment = garments.get(job.request().garmentId());
+        for (String key : RecognitionSchema.DESCRIPTIVE_FIELDS) {
+            assertEquals(Recognition.State.INFERRED, garment.automatic().attributes().get(key).status());
+            assertFalse(garment.effective().get(key).isEmpty());
+        }
+        var edited = garments.edit(garment.id(), new GarmentRepository.Edit(garment.revision(), Map.of("warmthLevel", List.of("4")), List.of()));
+        assertEquals(List.of("4"), edited.effective().get("warmthLevel"));
+        assertThrows(ProcessingException.class, () -> garments.edit(garment.id(), new GarmentRepository.Edit(edited.revision(), Map.of("warmthLevel", List.of("6")), List.of())));
+        assertEquals(Status.SUCCEEDED, await(service.rerun(garment.id(), UUID.randomUUID(), new RerunRequest(List.of(identify()))).id()).status());
+        assertEquals(List.of("4"), garments.get(garment.id()).effective().get("warmthLevel"));
+        assertEquals(before + 2, calls.get());
     }
     @Test void recognitionFailureDoesNotPreventImageProcessingAndIsNotRetried()throws Exception{
         responseCode=502;int before=calls.get();var job=await(upload(identify(),generate()).id());

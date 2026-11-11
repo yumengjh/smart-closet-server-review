@@ -20,7 +20,7 @@ public class BatchRecognition {
             "keyDetailsVisible",Map.of("type","boolean"),"reason",Map.of("type","string"),"result",schema.schema()))))));
     }
     public String instructions(Channel channel,Strategy strategy,List<Marker> markers) {
-        return "这是批次识别v2。上文单件限制仅用于每个items[].result，不用于整个items。每件衣物独立填写schema规定的全部19项属性，严禁合并属性。"
+        return "这是批次识别v2。上文单件限制仅用于每个items[].result，不用于整个items。每件衣物独立填写schema规定的全部属性，严禁合并属性。"
             +"所有坐标相对于这张校正方向后的照片。visibleFraction估计该衣物完整外观有多少实际可见，不能用置信度或框面积代替；keyDetailsVisible表示领口、主要图案、门襟等关键可见细节能辨认。遮挡、折叠、出画均需说明。标记不在衣物上就不要猜测。"
             +(channel==Channel.SINGLE?"这张照片只选一件主衣物；多张单件照各自处理自己的主衣物。":"列出照片中所有能辨认的衣物，最多10件；同样突出可分别列出，不返回MULTIPLE_GARMENTS阻断全部。")
             +(strategy==Strategy.MANUAL?"只识别用户点击的目标，markerIndex对应标记数组下标。每件只列一次，不能替用户增加目标。":"markerIndex一律-1。即使可见程度不达80%仍返回候选，筛选由服务器执行。")
