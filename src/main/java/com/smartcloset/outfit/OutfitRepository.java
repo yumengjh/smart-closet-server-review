@@ -30,7 +30,9 @@ public class OutfitRepository {
                             UUID elementId, String kind, String stickerId, Integer stickerVersion, Boolean flipX, Boolean freeStretch) {}
     public record Scene(int version, List<Item> elements) {}
     public record View(UUID id, String name, long revision, long createdAtMs, long updatedAtMs, Scene scene) {}
-    public record SaveRequest(Long revision, String name, SceneWrite scene) {}
+    public record SaveRequest(Long revision, String name, SceneWrite scene, String recommendationLogId) {
+        public SaveRequest(Long revision, String name, SceneWrite scene) { this(revision, name, scene, null); }
+    }
     private record OutfitRow(UUID id, String name, long revision, long created, long updated, int sceneVersion, String sceneJson) {}
     private record AssetRow(String owner, String status, String displayAssetId, long garmentRevision,
                             String jobId, String fileName, int width, int height, String kind) {}
@@ -87,6 +89,7 @@ public class OutfitRepository {
             Scene scene = snapshot(request.scene(), owner);
             jdbc.update("INSERT INTO outfit(id,owner_username,name,scene_version,scene_json,revision,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,0,?,?)",
                     id.toString(), owner, name, SCENE_VERSION, json.writeValueAsString(scene), now, now);
+            recommendationSource(id, owner, request.recommendationLogId());
             return new View(id, name, 0, now, now, scene);
         });
     }
@@ -102,8 +105,16 @@ public class OutfitRepository {
             int changed = jdbc.update("UPDATE outfit SET name=?,scene_version=?,scene_json=?,revision=revision+1,updated_at_ms=? WHERE id=? AND owner_username=? AND revision=?",
                     name, SCENE_VERSION, json.writeValueAsString(scene), now, id.toString(), owner, current.revision());
             if (changed != 1) throw conflict();
+            recommendationSource(id, owner, request.recommendationLogId());
             return new View(id, name, current.revision() + 1, current.created(), now, scene);
         });
+    }
+
+    private void recommendationSource(UUID outfitId, String owner, String logId) {
+        if (logId == null) return;
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM recommendation_log WHERE id=? AND owner_username=?", Integer.class, logId, owner) != 1)
+            throw ProcessingException.invalid("推荐来源不属于当前账号。");
+        jdbc.update("UPDATE outfit SET recommendation_log_id=? WHERE id=? AND owner_username=?", logId, outfitId.toString(), owner);
     }
 
     public void delete(UUID id, Long revision, String owner) {
