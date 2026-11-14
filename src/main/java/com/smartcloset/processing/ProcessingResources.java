@@ -39,5 +39,16 @@ public class ProcessingResources {
     public void heartbeat(String token){store.db().update("UPDATE resource_permit SET heartbeat_ms=? WHERE token=? AND status IN ('GRANTED','DISPATCHED')",System.currentTimeMillis(),token);}
     public void finish(String token,boolean unknown){if(token!=null)store.db().update("UPDATE resource_permit SET status=? WHERE token=? AND status IN ('GRANTED','DISPATCHED')",unknown?"UNKNOWN":"FINISHED",token);}
     public void usage(Object usage){var c=current.get();if(c!=null)store.usage(c.attempt(),usage);}
-    public <T>T exchange(String account,Supplier<T> call){var c=current.get();boolean own=c==null;String token=own?acquire(account,"BACKGROUND","direct:"+UUID.randomUUID(),System.currentTimeMillis()+610000):c.token();if(token==null)throw new ProcessingException(HttpStatus.TOO_MANY_REQUESTS,"RESOURCE_WAIT","模型资源正在使用，请稍后再试。");if(!own&&!Objects.equals(canonical(c.account()),canonical(account)))throw new IllegalStateException("Account permit mismatch");dispatch(token);if(c!=null)store.dispatched(c.attempt());boolean completed=false;try{T result=call.get();completed=true;return result;}catch(ProcessingException e){if(e.code().equals("PROVIDER_HTTP_429"))synchronized(this){cooldowns.put(canonical(account),System.currentTimeMillis()+Math.max(1000,e.retryAfterMillis()));}throw e;}finally{if(own)finish(token,!completed);}}
+    public void requestId(String requestId){var c=current.get();if(c!=null)store.requestId(c.attempt(),requestId);}
+    public <T>T exchange(String account,Supplier<T> call){return exchange(account,()->{},call);}
+    public <T>T exchange(String account,Runnable beforeDispatch,Supplier<T> call){
+        var c=current.get();boolean own=c==null;String token=own?acquire(account,"BACKGROUND","direct:"+UUID.randomUUID(),System.currentTimeMillis()+610000):c.token();
+        if(token==null)throw new ProcessingException(HttpStatus.TOO_MANY_REQUESTS,"RESOURCE_WAIT","模型资源正在使用，请稍后再试。");
+        if(!own&&!Objects.equals(canonical(c.account()),canonical(account)))throw new IllegalStateException("Account permit mismatch");
+        boolean sent=false,completed=false;
+        try {beforeDispatch.run();if(c!=null)store.dispatched(c.attempt());dispatch(token);sent=true;T result=call.get();completed=true;return result;}
+        catch(ProcessingException e){if(e.code().equals("PROVIDER_HTTP_429"))synchronized(this){cooldowns.put(canonical(account),System.currentTimeMillis()+Math.max(1000,e.retryAfterMillis()));}throw e;}
+        finally{if(own)finish(token,sent&&!completed);}
+    }
+
 }

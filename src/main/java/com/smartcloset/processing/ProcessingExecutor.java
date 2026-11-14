@@ -33,6 +33,7 @@ public class ProcessingExecutor {
             if(cfg.paused().contains(pool)){for(var queued:due)if(pool.equals(queued.pool())&&!"资源池已暂停".equals(queued.waitReason()))store.defer(queued,"QUEUED",System.currentTimeMillis()+500,"资源池已暂停");continue;}if(running.getOrDefault(pool,0)>=cap){for(var queued:due)if(pool.equals(queued.pool())&&!"等待本阶段处理容量".equals(queued.waitReason()))store.defer(queued,"QUEUED",System.currentTimeMillis()+500,"等待本阶段处理容量");continue;}
             var candidates=due.stream().filter(t->pool.equals(t.pool())).sorted(Comparator.comparingLong((ProcessingStore.Task t)->ownerTurns.getOrDefault(pool+":"+t.owner(),0L)).thenComparing(Comparator.comparingInt(ProcessingStore.Task::priority).reversed()).thenComparingLong(ProcessingStore.Task::createdAt)).toList();
             for(var t:candidates){if(running.getOrDefault(pool,0)>=cap)break;var h=handlers.get(t.kind());if(h==null)continue;
+                String wait=h.waitReason(t);if(wait!=null){store.defer(t,"QUEUED",System.currentTimeMillis()+1000,wait);continue;}
                 String permit=t.account()==null||blockedAccounts.contains(t.account())?null:resources.acquire(t.account(),"BACKGROUND","task:"+t.id()+":"+UUID.randomUUID(),System.currentTimeMillis()+610000);
                 if(t.account()!=null&&permit==null){blockedAccounts.add(t.account());store.defer(t,"QUEUED",System.currentTimeMillis()+1000,"等待共享账户容量或RPM");continue;}
                 String token=store.claim(t);if(token==null){resources.finish(permit,false);continue;}
