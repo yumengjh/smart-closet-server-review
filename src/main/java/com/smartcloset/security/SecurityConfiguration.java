@@ -142,6 +142,8 @@ public class SecurityConfiguration {
                     .requestMatchers(HttpMethod.GET, "/api/auth/registration").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/auth/portable-login").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/health").permitAll()
+                    .requestMatchers(HttpMethod.GET, "/api/public/creations/showcases", "/api/public/creations/showcases/*/image").permitAll()
+                    .requestMatchers(HttpMethod.HEAD, "/api/public/creations/showcases", "/api/public/creations/showcases/*/image").permitAll()
                     // #195: the only anonymous try-on route, a short-lived random-token capability for one reference image.
                     .requestMatchers(HttpMethod.GET, "/api/tryon/reference/*/*").permitAll()
                     .requestMatchers(HttpMethod.HEAD, "/api/tryon/reference/*/*").permitAll()
