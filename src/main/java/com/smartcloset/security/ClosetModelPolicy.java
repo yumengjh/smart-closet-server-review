@@ -20,6 +20,11 @@ public class ClosetModelPolicy {
         var entry = generation.providers().get(provider);
         if (entry == null || !Objects.equals(entry.defaultModel(), model)) denied();
     }
+    /** Service-to-service management may select only a configured default generation model. */
+    public void checkConfiguredGeneration(String provider, String model) {
+        var entry = generation.providers().get(provider);
+        if (entry == null || !Objects.equals(entry.defaultModel(), model)) denied();
+    }
     public void checkRecognition(String provider, String model) {
         if (ClosetIdentity.username() == null || ClosetIdentity.administrator()) return;
         var entry = recognition.providers().get(provider);
