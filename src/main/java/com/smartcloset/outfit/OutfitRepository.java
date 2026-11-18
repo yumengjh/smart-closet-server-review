@@ -117,6 +117,26 @@ public class OutfitRepository {
         jdbc.update("UPDATE outfit SET recommendation_log_id=? WHERE id=? AND owner_username=?", logId, outfitId.toString(), owner);
     }
 
+    /**
+     * 回收站彻底删除：把这件衣物从该账号所有已保存搭配里移除，其余单品与画板位置不变；移空的搭配也保留，由用户自己删。
+     * 只升 revision（打开着的编辑器会提示冲突），不改 updated_at_ms，搭配列表顺序不变。须在调用方的事务里执行。
+     * Returns how many outfits changed.
+     */
+    public int forgetGarment(String owner, UUID garmentId) {
+        String id = garmentId.toString();
+        var rows = jdbc.query("SELECT id,scene_json FROM outfit WHERE owner_username=? AND scene_json LIKE ? FOR UPDATE",
+                (rs, n) -> new String[] {rs.getString(1), rs.getString(2)}, owner, "%" + id + "%");
+        int changed = 0;
+        for (String[] row : rows) {
+            Scene scene = json.readValue(row[1], Scene.class);
+            var kept = scene.elements().stream().filter(item -> !garmentId.equals(item.garmentId())).toList();
+            if (kept.size() == scene.elements().size()) continue;
+            changed += jdbc.update("UPDATE outfit SET scene_json=?,revision=revision+1 WHERE id=? AND owner_username=?",
+                    json.writeValueAsString(new Scene(scene.version(), kept)), row[0], owner);
+        }
+        return changed;
+    }
+
     public void delete(UUID id, Long revision, String owner) {
         tx.executeWithoutResult(status -> {
             OutfitRow current = row(id, owner, true);
