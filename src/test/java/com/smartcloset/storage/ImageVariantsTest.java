@@ -56,6 +56,24 @@ class ImageVariantsTest {
         assertEquals(0, image.getRGB(0, 0) >>> 24, "corner is still transparent");
     }
 
+    /** 回收站彻底删除：删原图前先删掉它的所有缩略图，本机和存储桶里的都删。 */
+    @Test void forgettingAnOriginalRemovesItsCopiesHereAndInTheBucket() throws Exception {
+        var store = new LocalBlobStore(dir.resolve("bucket"));
+        store.put("workflows/a/step-2.png", cutout(1600, 2000), "image/png");
+        store.put("workflows/b/step-2.png", cutout(1600, 2000), "image/png");
+        var variants = new ImageVariants(store, dir.resolve("cache"), true);
+        var gone = variants.variant("workflows/a/step-2.png", 320, true);
+        var gone2 = variants.variant("workflows/a/step-2.png", 720, false);
+        var kept = variants.variant("workflows/b/step-2.png", 320, true);
+        assertTrue(store.exists(gone.bucketKey()));
+        assertEquals(2, variants.forget("workflows/a/step-2.png"));
+        assertFalse(java.nio.file.Files.exists(gone.file()));
+        assertFalse(java.nio.file.Files.exists(gone2.file()));
+        assertFalse(store.exists(gone.bucketKey()), "存储桶里的缩略图也删掉");
+        assertTrue(java.nio.file.Files.exists(kept.file()), "别的图片的缩略图不动");
+        assertEquals(0, variants.forget("workflows/missing/step-2.png"));
+    }
+
     @Test void rewrittenOriginalGetsAFreshCopyAndSmallImagesAreNotEnlarged() throws Exception {
         var store = new LocalBlobStore(dir.resolve("data"));
         store.put("workflows/b/original.jpg", jpeg(200, 100), "image/jpeg");

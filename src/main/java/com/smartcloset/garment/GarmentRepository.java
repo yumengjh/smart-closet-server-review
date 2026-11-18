@@ -506,7 +506,8 @@ public class GarmentRepository {
             if ("TRASHED".equals(current.status())) return;
             int active = jdbc.queryForObject("SELECT COUNT(*) FROM workflow_job WHERE garment_id=? AND status IN ('QUEUED','RUNNING','CANCEL_REQUESTED')", Integer.class, id.toString());
             if (active > 0) throw new ProcessingException(HttpStatus.CONFLICT, "WORKFLOW_ACTIVE", "仍有图片任务在运行，请等待任务停止后再移入回收站。");
-            jdbc.update("UPDATE garment SET restore_status=closet_status,closet_status='TRASHED',revision=revision+1,updated_at_ms=? WHERE id=?", System.currentTimeMillis(), id.toString());
+            long now = System.currentTimeMillis();
+            jdbc.update("UPDATE garment SET restore_status=closet_status,closet_status='TRASHED',trashed_at_ms=?,revision=revision+1,updated_at_ms=? WHERE id=?", now, now, id.toString());
         });
         return get(id);
     }
@@ -516,7 +517,7 @@ public class GarmentRepository {
             var current = row(id, true); checkRevision(current, revision == null ? -1 : revision);
             if (!"TRASHED".equals(current.status())) throw ProcessingException.invalid("只有回收站中的衣物可以恢复。");
             String target = current.restoreStatus() == null ? "ACTIVE" : current.restoreStatus();
-            jdbc.update("UPDATE garment SET closet_status=?,restore_status=NULL,revision=revision+1,updated_at_ms=? WHERE id=?", target, System.currentTimeMillis(), id.toString());
+            jdbc.update("UPDATE garment SET closet_status=?,restore_status=NULL,trashed_at_ms=NULL,revision=revision+1,updated_at_ms=? WHERE id=?", target, System.currentTimeMillis(), id.toString());
         });
         return get(id);
     }

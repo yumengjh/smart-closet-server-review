@@ -103,6 +103,28 @@ public class ImageVariants {
         }
     }
 
+    /**
+     * Removes every scaled copy of an original that is about to be deleted for good (回收站彻底删除), on this disk and in
+     * the bucket. Call it before deleting the original: copies are named after the original's current version. Returns
+     * how many copies were removed; a copy that cannot be removed is only logged (it can no longer be reached by key).
+     */
+    public int forget(String key) throws IOException {
+        String version = store.version(key);
+        if (version == null) return 0;
+        int removed = 0;
+        for (int width : WIDTHS) for (String extension : new String[] {"webp", "png", "jpg"}) {
+            String name = hash(key + "|" + version) + "-w" + width + "." + extension;
+            Path file = root.resolve(name.substring(0, 2)).resolve(name);
+            if (Files.deleteIfExists(file)) removed++;
+            Files.deleteIfExists(marker(file));
+            if (bucket) {
+                try { store.delete(bucketKey(name)); }
+                catch (IOException | RuntimeException e) { log.warn("Thumbnail {} could not be removed from the bucket: {}", bucketKey(name), e.getMessage()); }
+            }
+        }
+        return removed;
+    }
+
     /** Uploads the copy the first time it is needed from this bucket; on failure it is served from this server instead. */
     private Variant inBucket(Variant variant) {
         if (variant.bucketKey() == null || uploadedHere(variant.file())) return variant;
