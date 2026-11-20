@@ -1,5 +1,8 @@
 package com.smartcloset.security;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.smartcloset.analytics.AnalyticsSettings;
+import com.smartcloset.garment.ClosetPreferences;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.List;
@@ -25,7 +28,13 @@ public class AuthController {
     public record PortableLoginRequest(String token) {}
     public record PortableLinkRequest(String currentPassword) {}
     public record PasswordChange(String currentPassword, String newPassword, Boolean signOutOthers) {}
-    public record UserView(String username, String role, boolean mustChangePassword, boolean portableLogin, String displayName) {}
+    public record AnalyticsView(boolean optOut) {}
+    public record UserView(String username, String role, boolean mustChangePassword, boolean portableLogin, String displayName,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) AnalyticsView analytics) {
+        public UserView(String username, String role, boolean mustChangePassword, boolean portableLogin, String displayName) {
+            this(username, role, mustChangePassword, portableLogin, displayName, null);
+        }
+    }
     private final AuthenticationManager authentication;
     private final SecurityContextRepository contexts;
     private final ClosetAccountService accounts;
@@ -36,12 +45,16 @@ public class AuthController {
     private final ClosetSessionRevoker sessions;
     private final SecurityAudit audit;
     private final ClosetLoginSessions loginSessions;
+    private final AnalyticsSettings analytics;
+    private final ClosetPreferences preferences;
     public AuthController(AuthenticationManager authentication, SecurityContextRepository contexts, ClosetAccountService accounts, PortableLoginService portableLinks,
             LoginThrottle throttle, RegistrationService registrations, AccountEvents events, ClosetSessionRevoker sessions, SecurityAudit audit,
-            ClosetLoginSessions loginSessions) {
+            ClosetLoginSessions loginSessions, AnalyticsSettings analytics, ClosetPreferences preferences) {
         this.authentication = authentication; this.contexts = contexts; this.accounts = accounts; this.portableLinks = portableLinks;
         this.throttle = throttle; this.registrations = registrations; this.events = events; this.sessions = sessions; this.audit = audit;
         this.loginSessions = loginSessions;
+        this.analytics = analytics;
+        this.preferences = preferences;
     }
 
     @GetMapping("/csrf") public Map<String, String> csrf(CsrfToken token) { return Map.of("token", token.getToken()); }
@@ -143,8 +156,9 @@ public class AuthController {
     @GetMapping("/me") public UserView me(HttpServletRequest request) {
         String name = ClosetIdentity.username(); var user = accounts.find(name);
         if (user == null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        AnalyticsView analyticsView = analytics.available() ? new AnalyticsView("ADMIN".equals(user.role()) || preferences.analyticsOptOut(name)) : null;
         return new UserView(user.username(), user.role(), user.mustChangePassword(),
-                request.getSession(false) != null && request.getSession(false).getAttribute(PortableLoginService.SESSION_LINK) != null, accounts.displayName(name));
+                request.getSession(false) != null && request.getSession(false).getAttribute(PortableLoginService.SESSION_LINK) != null, accounts.displayName(name), analyticsView);
     }
 
 
