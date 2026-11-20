@@ -1,5 +1,6 @@
 package com.smartcloset.security;
 
+import com.smartcloset.analytics.AnalyticsSettings;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ReadListener;
 import jakarta.servlet.ServletException;
@@ -41,6 +42,7 @@ public class RequestBodyLimitFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         String path = request.getRequestURI().substring(request.getContextPath().length());
         long limit = path.startsWith("/api/auth/") ? maxAuthBody : maxBody;
+        if ("/api/t".equals(path)) limit = limit > 0 ? Math.min(limit, AnalyticsSettings.MAX_REQUEST_BYTES) : AnalyticsSettings.MAX_REQUEST_BYTES;
         if (limit <= 0) { chain.doFilter(request, response); return; }
         long declared = request.getContentLengthLong();
         if (declared > limit) { refuse(response, limit); return; }

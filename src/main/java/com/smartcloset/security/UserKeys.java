@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component;
 /** Stable pseudonyms shared by analytics and management exports. */
 @Component
 public class UserKeys {
-    public record ManagementKey(String secret) {}
+    public record ManagementKey(String id, String secret) {}
 
     private final byte[] salt;
 
