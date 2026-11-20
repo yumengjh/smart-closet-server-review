@@ -156,7 +156,7 @@ public class AuthController {
     @GetMapping("/me") public UserView me(HttpServletRequest request) {
         String name = ClosetIdentity.username(); var user = accounts.find(name);
         if (user == null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.UNAUTHORIZED);
-        AnalyticsView analyticsView = analytics.enabled() ? new AnalyticsView("ADMIN".equals(user.role()) || preferences.analyticsOptOut(name)) : null;
+        AnalyticsView analyticsView = analytics.available() ? new AnalyticsView("ADMIN".equals(user.role()) || preferences.analyticsOptOut(name)) : null;
         return new UserView(user.username(), user.role(), user.mustChangePassword(),
                 request.getSession(false) != null && request.getSession(false).getAttribute(PortableLoginService.SESSION_LINK) != null, accounts.displayName(name), analyticsView);
     }
