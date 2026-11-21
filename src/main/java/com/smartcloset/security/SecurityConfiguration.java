@@ -156,6 +156,8 @@ public class SecurityConfiguration {
                     .requestMatchers(HttpMethod.POST, "/api/workflows", "/api/recognitions", "/api/garments/*/workflows").access(adminReady)
                     .requestMatchers("/api/**").access(passwordSettled)
                     .anyRequest().permitAll());
+        // Native app version gate (原生应用设计 N6): after CORS so an app's 426 is readable.
+        http.addFilterAfter(new AppClientGate(appMinVersion), org.springframework.web.filter.CorsFilter.class);
         http.addFilterAfter(new org.springframework.web.filter.OncePerRequestFilter() {
             @Override protected void doFilterInternal(jakarta.servlet.http.HttpServletRequest request, HttpServletResponse response,
                     jakarta.servlet.FilterChain chain) throws jakarta.servlet.ServletException, IOException {
@@ -171,8 +173,6 @@ public class SecurityConfiguration {
         http.addFilterAfter(new RequestBodyLimitFilter(limits.maxBodySize().toBytes(), limits.authMaxBodySize().toBytes()),
                 org.springframework.web.filter.CorsFilter.class);
         http.addFilterAfter(new PortableLoginFilter(portableLinks, audit), org.springframework.web.filter.CorsFilter.class);
-        // Native app version gate (原生应用设计 N6): after CORS so an app's 426 is readable; off while closet.app.min-version is empty.
-        http.addFilterAfter(new AppClientGate(appMinVersion), org.springframework.web.filter.CorsFilter.class);
         // Issue #160: runs once the session (and any portable grant) is settled, before CSRF and the route rules.
         http.addFilterAfter(new ExpectedAccountFilter(), PortableLoginFilter.class);
         return http.build();

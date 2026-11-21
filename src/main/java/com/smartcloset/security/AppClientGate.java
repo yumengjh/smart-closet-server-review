@@ -5,7 +5,10 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.regex.Pattern;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
@@ -17,29 +20,33 @@ import org.springframework.web.filter.OncePerRequestFilter;
  */
 final class AppClientGate extends OncePerRequestFilter {
     static final String HEADER = "X-Closet-Client";
-    private static final Pattern VERSION = Pattern.compile("\\d{1,6}(?:\\.\\d{1,6}){0,2}");
+    private static final Pattern VERSION = Pattern.compile("[0-9]+(?:\\.[0-9]+){2}");
     private static final Pattern CLIENT = Pattern.compile("(?:ios|android)/(" + VERSION.pattern() + ")");
+    private static final PathPatternRequestMatcher API = PathPatternRequestMatcher.withDefaults().matcher("/api/**");
+    private static final PathPatternRequestMatcher HEALTH = PathPatternRequestMatcher.withDefaults().matcher("/api/health");
     private static final String BODY = "{\"code\":\"APP_UPDATE_REQUIRED\",\"message\":\"鱼搭有新版本，请更新后继续使用。\"}";
 
-    private final int[] minimum;
+    private final BigInteger[] minimum;
 
     AppClientGate(String minVersion) {
-        String value = minVersion == null ? "" : minVersion.trim();
+        String value = minVersion.trim();
         if (!value.isEmpty() && !VERSION.matcher(value).matches())
             throw new IllegalArgumentException("closet.app.min-version must look like 1.2.3");
         this.minimum = value.isEmpty() ? null : parse(value);
     }
 
     @Override protected boolean shouldNotFilter(HttpServletRequest request) {
-        if (minimum == null || "OPTIONS".equals(request.getMethod())) return true;
-        String path = request.getRequestURI().substring(request.getContextPath().length());
-        return !path.startsWith("/api/") || path.equals("/api/health");
+        return minimum == null || "OPTIONS".equals(request.getMethod()) || !API.matches(request) || HEALTH.matches(request);
     }
 
-    @Override protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain) throws ServletException, IOException {
-        int[] version = clientVersion(request.getHeader(HEADER));
-        if (version != null && compare(version, minimum) < 0) {
-            response.setStatus(426); response.setContentType("application/json"); response.setCharacterEncoding("UTF-8");
+    @Override protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
+            throws ServletException, IOException {
+        String header = request.getHeader(HEADER);
+        var client = CLIENT.matcher(header == null ? "" : header);
+        if (client.matches() && Arrays.compare(parse(client.group(1)), minimum) < 0) {
+            response.setStatus(426);
+            response.setContentType("application/json");
+            response.setCharacterEncoding("UTF-8");
             response.setHeader("Cache-Control", "no-store");
             response.getWriter().write(BODY);
             return;
@@ -47,22 +54,7 @@ final class AppClientGate extends OncePerRequestFilter {
         chain.doFilter(request, response);
     }
 
-    /** The app's version, or null when the header is absent or malformed (both mean "not an app request"). */
-    static int[] clientVersion(String header) {
-        if (header == null) return null;
-        var match = CLIENT.matcher(header.trim());
-        return match.matches() ? parse(match.group(1)) : null;
-    }
-
-    private static int[] parse(String version) {
-        String[] parts = version.split("\\.");
-        int[] numbers = new int[3];
-        for (int i = 0; i < parts.length; i++) numbers[i] = Integer.parseInt(parts[i]);
-        return numbers;
-    }
-
-    static int compare(int[] a, int[] b) {
-        for (int i = 0; i < 3; i++) if (a[i] != b[i]) return Integer.compare(a[i], b[i]);
-        return 0;
+    private static BigInteger[] parse(String version) {
+        return Arrays.stream(version.split("\\.")).map(BigInteger::new).toArray(BigInteger[]::new);
     }
 }
