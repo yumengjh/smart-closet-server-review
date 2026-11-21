@@ -41,7 +41,7 @@ public class SecurityConfiguration {
         cors.setAllowedOrigins(properties.allowedOrigins());
         cors.setAllowCredentials(true);
         cors.setAllowedMethods(List.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        cors.setAllowedHeaders(List.of("Content-Type", "X-XSRF-TOKEN", "Idempotency-Key", "X-Upload-Owner", "X-Closet-Account", "Accept"));
+        cors.setAllowedHeaders(List.of("Content-Type", "X-XSRF-TOKEN", "Idempotency-Key", "X-Upload-Owner", "X-Closet-Account", AppClientGate.HEADER, "Accept"));
         cors.setExposedHeaders(List.of("Location", "Retry-After"));
         cors.setMaxAge(600L);
         source.registerCorsConfiguration("/api/**", cors);
@@ -99,7 +99,8 @@ public class SecurityConfiguration {
             SecurityContextRepository contexts, PortableLoginService portableLinks, tools.jackson.databind.ObjectMapper json,
             CorsConfigurationSource corsConfigurationSource, CookieCsrfTokenRepository csrfTokenRepository, SecurityAudit audit,
             ResourceLimitProperties limits,
-            @Value("${closet.account.session-absolute-lifetime:30d}") java.time.Duration absoluteLifetime) throws Exception {
+            @Value("${closet.account.session-absolute-lifetime:30d}") java.time.Duration absoluteLifetime,
+            @Value("${closet.app.min-version:}") String appMinVersion) throws Exception {
         org.springframework.security.authorization.AuthorizationManager<org.springframework.security.web.access.intercept.RequestAuthorizationContext> passwordSettled =
                 (authentication, context) -> {
                     var current = authentication.get();
@@ -170,6 +171,8 @@ public class SecurityConfiguration {
         http.addFilterAfter(new RequestBodyLimitFilter(limits.maxBodySize().toBytes(), limits.authMaxBodySize().toBytes()),
                 org.springframework.web.filter.CorsFilter.class);
         http.addFilterAfter(new PortableLoginFilter(portableLinks, audit), org.springframework.web.filter.CorsFilter.class);
+        // Native app version gate (原生应用设计 N6): after CORS so an app's 426 is readable; off while closet.app.min-version is empty.
+        http.addFilterAfter(new AppClientGate(appMinVersion), org.springframework.web.filter.CorsFilter.class);
         // Issue #160: runs once the session (and any portable grant) is settled, before CSRF and the route rules.
         http.addFilterAfter(new ExpectedAccountFilter(), PortableLoginFilter.class);
         return http.build();
