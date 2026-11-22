@@ -28,7 +28,8 @@ public class GlobalModelBudget {
         this.imageLimit = imageLimit; this.agentLimit = agentLimit;
     }
 
-    public void reserveImage(String model) { reserve("BUDGET_IMAGE", ClosetIdentity.username(), model, UUID.randomUUID().toString()); }
+    // Management calls (e.g. pose extraction from the admin platform) have no 鱼搭 account and are recorded as _system.
+    public void reserveImage(String model) { reserve("BUDGET_IMAGE", ClosetIdentity.accountUsername(), model, UUID.randomUUID().toString()); }
     public void reserveAgent(String owner, String model, String permit) { reserve("BUDGET_AGENT", owner, model, permit); }
     public void checkAgent() { check("BUDGET_AGENT", agentLimit); }
 
