@@ -1,0 +1,178 @@
+package com.smartcloset.collection;
+
+import com.smartcloset.image.ProcessingException;
+import com.smartcloset.inspiration.InspirationService;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class CollectionService {
+    private static final int MAX_COLLECTIONS = 30;
+    private static final int MAX_NAME_LENGTH = 12;
+    private static final int MAX_ITEMS = 500;
+    private static final String VIEW_SQL = """
+            SELECT c.id, c.name, c.sort_order, c.created_at_ms, c.updated_at_ms,
+                   (SELECT COUNT(*) FROM collection_item i WHERE i.collection_id=c.id AND i.kind='OUTFIT') AS outfit_count,
+                   (SELECT COUNT(*) FROM collection_item i WHERE i.collection_id=c.id AND i.kind='INSPIRATION') AS inspiration_count,
+                   (SELECT CASE WHEN i.kind='INSPIRATION' THEN i.ref_id END FROM collection_item i
+                    WHERE i.collection_id=c.id ORDER BY i.added_at_ms DESC, i.kind, i.ref_id LIMIT 1) AS cover_inspiration
+            FROM collection c WHERE c.owner_username=?
+            """;
+
+    public record View(UUID id, String name, int sortOrder, int outfitCount, int inspirationCount,
+                       String coverThumbUrl, long createdAt, long updatedAt) {}
+    public record Listing(List<View> items, int max) {}
+    private record Items(int count, long latest, boolean containsRef) {}
+
+    private final JdbcTemplate jdbc;
+    private final boolean inspirationEnabled;
+
+    public CollectionService(JdbcTemplate jdbc, @Value("${closet.inspiration.enabled:true}") boolean inspirationEnabled) {
+        this.jdbc = jdbc;
+        this.inspirationEnabled = inspirationEnabled;
+    }
+
+    public Listing list(String owner) {
+        var items = jdbc.query(VIEW_SQL + " ORDER BY c.sort_order, c.created_at_ms, c.id", this::view, owner);
+        return new Listing(items, MAX_COLLECTIONS);
+    }
+
+    @Transactional
+    public View create(String owner, String name) {
+        String cleaned = cleanName(name);
+        lockOwner(owner);
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM collection WHERE owner_username=?", Integer.class, owner) >= MAX_COLLECTIONS) {
+            throw new ProcessingException(HttpStatus.CONFLICT, "COLLECTION_LIMIT", "每个账号最多创建 30 个合集。");
+        }
+        requireNameAvailable(owner, cleaned, null);
+        UUID id = UUID.randomUUID();
+        long now = System.currentTimeMillis();
+        jdbc.update("INSERT INTO collection(id,owner_username,name,sort_order,created_at_ms,updated_at_ms) VALUES(?,?,?,0,?,?)",
+                id.toString(), owner, cleaned, now, now);
+        return new View(id, cleaned, 0, 0, 0, null, now, now);
+    }
+
+    @Transactional
+    public View update(String owner, UUID id, String name, Integer sortOrder) {
+        String cleaned = name == null ? null : cleanName(name);
+        lockOwner(owner);
+        String collectionId = id.toString();
+        var rows = jdbc.query(VIEW_SQL + " AND c.id=?", this::view, owner, collectionId);
+        if (rows.isEmpty()) throw notFound();
+        View current = rows.getFirst();
+        String nextName = cleaned == null ? current.name() : cleaned;
+        int nextSortOrder = sortOrder == null ? current.sortOrder() : sortOrder;
+        if (nextName.equals(current.name()) && nextSortOrder == current.sortOrder()) return current;
+        if (!nextName.equals(current.name())) requireNameAvailable(owner, nextName, collectionId);
+        long now = System.currentTimeMillis();
+        jdbc.update("UPDATE collection SET name=?, sort_order=?, updated_at_ms=? WHERE id=? AND owner_username=?",
+                nextName, nextSortOrder, now, collectionId, owner);
+        return new View(id, nextName, nextSortOrder, current.outfitCount(), current.inspirationCount(),
+                current.coverThumbUrl(), current.createdAt(), now);
+    }
+
+    @Transactional
+    public void delete(String owner, UUID id) {
+        lockOwner(owner);
+        if (jdbc.update("DELETE FROM collection WHERE id=? AND owner_username=?", id.toString(), owner) == 0) {
+            throw notFound();
+        }
+    }
+
+    @Transactional
+    public void addItem(String owner, UUID id, String kind, UUID refId) {
+        validateItem(kind, refId);
+        lockOwner(owner);
+        String collectionId = id.toString();
+        String ref = refId.toString();
+        requireCollection(owner, collectionId);
+        requireReference(owner, kind, ref);
+        var items = jdbc.queryForObject("""
+                SELECT COUNT(*), COALESCE(MAX(added_at_ms), 0), COUNT(CASE WHEN kind=? AND ref_id=? THEN 1 END)
+                FROM collection_item WHERE collection_id=?
+                """, (rs, n) -> new Items(rs.getInt(1), rs.getLong(2), rs.getInt(3) != 0), kind, ref, collectionId);
+        if (items.containsRef()) return;
+        if (items.count() >= MAX_ITEMS) {
+            throw new ProcessingException(HttpStatus.CONFLICT, "COLLECTION_ITEM_LIMIT", "每个合集最多放入 500 项。");
+        }
+        long addedAt = Math.max(System.currentTimeMillis(), items.latest() + 1);
+        jdbc.update("INSERT INTO collection_item(collection_id,kind,ref_id,added_at_ms) VALUES(?,?,?,?)",
+                collectionId, kind, ref, addedAt);
+    }
+
+    @Transactional
+    public void removeItem(String owner, UUID id, String kind, UUID refId) {
+        validateItem(kind, refId);
+        lockOwner(owner);
+        String collectionId = id.toString();
+        requireCollection(owner, collectionId);
+        jdbc.update("DELETE FROM collection_item WHERE collection_id=? AND kind=? AND ref_id=?",
+                collectionId, kind, refId.toString());
+    }
+
+    private View view(ResultSet rs, int rowNumber) throws SQLException {
+        return new View(UUID.fromString(rs.getString("id")), rs.getString("name"), rs.getInt("sort_order"),
+                rs.getInt("outfit_count"), rs.getInt("inspiration_count"), coverThumbUrl(rs.getString("cover_inspiration")),
+                rs.getLong("created_at_ms"), rs.getLong("updated_at_ms"));
+    }
+
+    private String coverThumbUrl(String inspirationId) {
+        // The browser draws outfit thumbnails from their scenes, so outfits have no thumbnail URL.
+        return inspirationEnabled && inspirationId != null ? InspirationService.PATH + "/" + inspirationId + "/thumb" : null;
+    }
+
+    private void lockOwner(String owner) {
+        // Inspiration deletion also takes this lock before deleting memberships.
+        jdbc.queryForObject("SELECT username FROM closet_user WHERE username=? FOR UPDATE", String.class, owner);
+    }
+
+    private void requireCollection(String owner, String id) {
+        if (!jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM collection WHERE id=? AND owner_username=?)", Boolean.class, id, owner)) {
+            throw notFound();
+        }
+    }
+
+    private void requireNameAvailable(String owner, String name, String currentId) {
+        var matching = jdbc.query("SELECT id FROM collection WHERE owner_username=? AND name=?", (rs, n) -> rs.getString(1), owner, name);
+        if (!matching.isEmpty() && !matching.getFirst().equals(currentId)) {
+            throw new ProcessingException(HttpStatus.CONFLICT, "COLLECTION_NAME_TAKEN", "已经有同名合集了。");
+        }
+    }
+
+    private void requireReference(String owner, String kind, String refId) {
+        if ("OUTFIT".equals(kind)) {
+            // Outfit deletion locks this same row before deleting memberships.
+            var outfits = jdbc.query("SELECT id FROM outfit WHERE id=? AND owner_username=? FOR UPDATE",
+                    (rs, n) -> rs.getString(1), refId, owner);
+            if (outfits.isEmpty()) throw new ProcessingException(HttpStatus.NOT_FOUND, "OUTFIT_NOT_FOUND", "没有找到这套搭配。");
+        } else if (!inspirationEnabled || !jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM inspiration WHERE id=? AND owner_username=?)", Boolean.class, refId, owner)) {
+            throw new ProcessingException(HttpStatus.NOT_FOUND, "INSPIRATION_NOT_FOUND", "没有找到这条灵感。");
+        }
+    }
+
+    private static ProcessingException notFound() {
+        return new ProcessingException(HttpStatus.NOT_FOUND, "COLLECTION_NOT_FOUND", "没有找到这个合集。");
+    }
+
+    private static String cleanName(String value) {
+        String name = value == null ? "" : value.strip();
+        if (name.isEmpty() || name.length() > MAX_NAME_LENGTH) {
+            throw new ProcessingException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "合集名称须为 1–12 个字。");
+        }
+        return name;
+    }
+
+    private static void validateItem(String kind, UUID refId) {
+        if (refId == null || !("OUTFIT".equals(kind) || "INSPIRATION".equals(kind))) {
+            throw new ProcessingException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请提供有效的合集项目类型和编号。");
+        }
+    }
+}
