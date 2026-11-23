@@ -1,6 +1,8 @@
 package com.smartcloset.outfit;
 
 import com.smartcloset.image.ProcessingException;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.*;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -29,13 +31,22 @@ public class OutfitRepository {
                        double cropX, double cropY, double cropWidth, double cropHeight,
                             UUID elementId, String kind, String stickerId, Integer stickerVersion, Boolean flipX, Boolean freeStretch) {}
     public record Scene(int version, List<Item> elements) {}
-    public record View(UUID id, String name, long revision, long createdAtMs, long updatedAtMs, Scene scene) {}
+    public record View(UUID id, String name, long revision, long createdAtMs, long updatedAtMs, Scene scene,
+                       boolean favorite, List<UUID> collectionIds, UUID inspirationId) {
+        public View(UUID id, String name, long revision, long createdAtMs, long updatedAtMs, Scene scene) {
+            this(id, name, revision, createdAtMs, updatedAtMs, scene, false, List.of(), null);
+        }
+    }
+    public record Favorite(UUID id, boolean favorite) {}
     public record SaveRequest(Long revision, String name, SceneWrite scene, String recommendationLogId) {
         public SaveRequest(Long revision, String name, SceneWrite scene) { this(revision, name, scene, null); }
     }
-    private record OutfitRow(UUID id, String name, long revision, long created, long updated, int sceneVersion, String sceneJson) {}
+    private record OutfitRow(UUID id, String name, long revision, long created, long updated, String sceneJson,
+                             boolean favorite, UUID inspirationId) {}
     private record AssetRow(String owner, String status, String displayAssetId, long garmentRevision,
                             String jobId, String fileName, int width, int height, String kind) {}
+
+    private static final String OUTFIT_COLUMNS = "id,name,revision,created_at_ms,updated_at_ms,scene_json,favorite,inspiration_id";
 
     /**
      * A scene element may use an image of the user's own workflow, or the read-only shared image of a preset the user imported
@@ -59,9 +70,45 @@ public class OutfitRepository {
     }
 
     public List<View> list(String owner) {
-        return views(jdbc.query("SELECT id,name,revision,created_at_ms,updated_at_ms,scene_version,scene_json FROM outfit WHERE owner_username=? ORDER BY updated_at_ms DESC,id DESC",
-                (rs, n) -> new OutfitRow(UUID.fromString(rs.getString(1)), rs.getString(2), rs.getLong(3),
-                        rs.getLong(4), rs.getLong(5), rs.getInt(6), rs.getString(7)), owner), owner);
+        return list(owner, null, null);
+    }
+
+    public List<View> list(String owner, Boolean favorite, UUID collection) {
+        var sql = new StringBuilder("SELECT " + OUTFIT_COLUMNS + " FROM outfit o WHERE owner_username=?");
+        var args = new ArrayList<Object>();
+        args.add(owner);
+        if (favorite != null) {
+            sql.append(" AND favorite=?");
+            args.add(favorite);
+        }
+        if (collection != null) {
+            sql.append(" AND EXISTS (SELECT 1 FROM collection_item i JOIN collection c ON c.id=i.collection_id"
+                    + " WHERE c.id=? AND c.owner_username=o.owner_username AND i.kind='OUTFIT' AND i.ref_id=o.id)");
+            args.add(collection.toString());
+        }
+        sql.append(" ORDER BY updated_at_ms DESC,id DESC");
+        return views(jdbc.query(sql.toString(), OutfitRepository::outfitRow, args.toArray()), owner);
+    }
+
+    public Map<String, List<UUID>> inspirationOutfitIds(String owner, List<String> inspirationIds) {
+        if (inspirationIds.isEmpty()) return Map.of();
+        var args = new ArrayList<String>(inspirationIds.size() + 1);
+        args.add(owner);
+        args.addAll(inspirationIds);
+        var result = new HashMap<String, List<UUID>>();
+        String placeholders = String.join(",", Collections.nCopies(inspirationIds.size(), "?"));
+        jdbc.query("SELECT inspiration_id,id FROM outfit WHERE owner_username=? AND inspiration_id IN ("
+                + placeholders + ") ORDER BY updated_at_ms DESC,id DESC", rs -> {
+            result.computeIfAbsent(rs.getString("inspiration_id"), ignored -> new ArrayList<>())
+                    .add(UUID.fromString(rs.getString("id")));
+        }, args.toArray());
+        return result;
+    }
+
+    public Favorite setFavorite(UUID id, String owner, boolean favorite) {
+        if (jdbc.update("UPDATE outfit SET favorite=? WHERE id=? AND owner_username=?", favorite, id.toString(), owner) != 1)
+            throw notFound();
+        return new Favorite(id, favorite);
     }
 
     public View get(UUID id, String owner) {
@@ -81,16 +128,22 @@ public class OutfitRepository {
     }
 
     public View create(SaveRequest request, String owner) {
+        return create(request, owner, null);
+    }
+
+    public View create(SaveRequest request, String owner, UUID inspirationId) {
         validateRequest(request, true);
         return tx.execute(status -> {
+            String sourceId = inspirationId == null ? null : inspirationId.toString();
+            if (sourceId != null) validateInspirationSource(owner, sourceId);
             UUID id = UUID.randomUUID();
             long now = System.currentTimeMillis();
             String name = cleanName(request.name());
             Scene scene = snapshot(request.scene(), owner);
-            jdbc.update("INSERT INTO outfit(id,owner_username,name,scene_version,scene_json,revision,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,0,?,?)",
-                    id.toString(), owner, name, SCENE_VERSION, json.writeValueAsString(scene), now, now);
+            jdbc.update("INSERT INTO outfit(id,owner_username,name,scene_version,scene_json,revision,created_at_ms,updated_at_ms,inspiration_id) VALUES(?,?,?,?,?,0,?,?,?)",
+                    id.toString(), owner, name, SCENE_VERSION, json.writeValueAsString(scene), now, now, sourceId);
             recommendationSource(id, owner, request.recommendationLogId());
-            return new View(id, name, 0, now, now, scene);
+            return new View(id, name, 0, now, now, scene, false, List.of(), inspirationId);
         });
     }
 
@@ -106,8 +159,21 @@ public class OutfitRepository {
                     name, SCENE_VERSION, json.writeValueAsString(scene), now, id.toString(), owner, current.revision());
             if (changed != 1) throw conflict();
             recommendationSource(id, owner, request.recommendationLogId());
-            return new View(id, name, current.revision() + 1, current.created(), now, scene);
+            return new View(id, name, current.revision() + 1, current.created(), now, scene, current.favorite(),
+                    collectionIds(owner, List.of(current)).getOrDefault(id, List.of()), current.inspirationId());
         });
+    }
+
+    private void validateInspirationSource(String owner, String inspirationId) {
+        // Serialize validation and saving with inspiration deletion and minor rejection.
+        jdbc.queryForObject("SELECT username FROM closet_user WHERE username=? FOR UPDATE", String.class, owner);
+        int visible = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM inspiration WHERE owner_username=? AND id=?
+                AND (reject_reason IS NULL OR reject_reason<>'MINOR_LIKELY')
+                """, Integer.class, owner, inspirationId);
+        if (visible == 0) {
+            throw new ProcessingException(HttpStatus.NOT_FOUND, "INSPIRATION_NOT_FOUND", "没有找到这条穿搭收藏。");
+        }
     }
 
     private void recommendationSource(UUID outfitId, String owner, String logId) {
@@ -141,6 +207,7 @@ public class OutfitRepository {
         tx.executeWithoutResult(status -> {
             OutfitRow current = row(id, owner, true);
             if (revision == null || revision != current.revision()) throw conflict();
+            jdbc.update("DELETE FROM collection_item WHERE kind='OUTFIT' AND ref_id=?", id.toString());
             jdbc.update("DELETE FROM outfit WHERE id=? AND owner_username=? AND revision=?", id.toString(), owner, revision);
         });
     }
@@ -150,12 +217,21 @@ public class OutfitRepository {
     }
 
     private OutfitRow row(UUID id, String owner, boolean lock) {
-        String sql = "SELECT id,name,revision,created_at_ms,updated_at_ms,scene_version,scene_json FROM outfit WHERE id=? AND owner_username=?"
-                + (lock ? " FOR UPDATE" : "");
-        var rows = jdbc.query(sql, (rs, n) -> new OutfitRow(UUID.fromString(rs.getString(1)), rs.getString(2),
-                rs.getLong(3), rs.getLong(4), rs.getLong(5), rs.getInt(6), rs.getString(7)), id.toString(), owner);
-        if (rows.isEmpty()) throw new ProcessingException(HttpStatus.NOT_FOUND, "OUTFIT_NOT_FOUND", "没有找到这套搭配。");
+        String sql = "SELECT " + OUTFIT_COLUMNS + " FROM outfit WHERE id=? AND owner_username=?" + (lock ? " FOR UPDATE" : "");
+        var rows = jdbc.query(sql, OutfitRepository::outfitRow, id.toString(), owner);
+        if (rows.isEmpty()) throw notFound();
         return rows.getFirst();
+    }
+
+    private static OutfitRow outfitRow(ResultSet rs, int rowNumber) throws SQLException {
+        String inspirationId = rs.getString("inspiration_id");
+        return new OutfitRow(UUID.fromString(rs.getString("id")), rs.getString("name"), rs.getLong("revision"),
+                rs.getLong("created_at_ms"), rs.getLong("updated_at_ms"), rs.getString("scene_json"),
+                rs.getBoolean("favorite"), inspirationId == null ? null : UUID.fromString(inspirationId));
+    }
+
+    private static ProcessingException notFound() {
+        return new ProcessingException(HttpStatus.NOT_FOUND, "OUTFIT_NOT_FOUND", "没有找到这套搭配。");
     }
 
     private View view(OutfitRow row, String owner) { return views(List.of(row), owner).getFirst(); }
@@ -173,12 +249,30 @@ public class OutfitRepository {
             }
         }
         var current = currentAssets(scenes, owner);
+        var memberships = collectionIds(owner, rows);
         var out = new ArrayList<View>(rows.size());
         for (int i = 0; i < rows.size(); i++) {
             var row = rows.get(i);
-            out.add(new View(row.id(), row.name(), row.revision(), row.created(), row.updated(), refreshStatus(scenes.get(i), owner, current)));
+            out.add(new View(row.id(), row.name(), row.revision(), row.created(), row.updated(),
+                    refreshStatus(scenes.get(i), owner, current), row.favorite(),
+                    memberships.getOrDefault(row.id(), List.of()), row.inspirationId()));
         }
         return out;
+    }
+
+    private Map<UUID, List<UUID>> collectionIds(String owner, List<OutfitRow> rows) {
+        if (rows.isEmpty()) return Map.of();
+        var args = new ArrayList<Object>(rows.size() + 1);
+        args.add(owner);
+        rows.forEach(row -> args.add(row.id().toString()));
+        var memberships = new HashMap<UUID, List<UUID>>();
+        jdbc.query("SELECT i.ref_id,c.id FROM collection_item i JOIN collection c ON c.id=i.collection_id"
+                + " WHERE c.owner_username=? AND i.kind='OUTFIT' AND i.ref_id IN ("
+                + String.join(",", Collections.nCopies(rows.size(), "?")) + ") ORDER BY c.sort_order,c.id", rs -> {
+                    UUID id = UUID.fromString(rs.getString(1));
+                    memberships.computeIfAbsent(id, ignored -> new ArrayList<>()).add(UUID.fromString(rs.getString(2)));
+                }, args.toArray());
+        return memberships;
     }
     private static String pair(UUID garmentId, UUID assetId) { return garmentId + "|" + assetId; }
     private Map<String, AssetRow> currentAssets(List<Scene> scenes, String owner) {

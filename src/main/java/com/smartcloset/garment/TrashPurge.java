@@ -144,7 +144,7 @@ public class TrashPurge {
 
             outfits.forgetGarment(garmentOwner, UUID.fromString(id));
             for (String table : List.of("garment_embedding", "garment_image_style", "garment_color", "garment_visual", "garment_image_embedding",
-                    "garment_duplicate_check", "garment_category_doubt"))
+                    "garment_duplicate_check", "garment_category_doubt", "garment_user_mark"))
                 jdbc.update("DELETE FROM " + table + " WHERE garment_id=?", id);
             jdbc.update("DELETE FROM garment_similar_dismissal WHERE garment_a=? OR garment_b=?", id, id);
             jdbc.update("UPDATE workflow_job SET garment_id=NULL WHERE garment_id=?", id);

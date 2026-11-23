@@ -204,10 +204,15 @@ public class GarmentRepository {
         return listCloset(owner, status, query, category, color, season, page, size, "updated");
     }
     public ClosetPage listCloset(String owner, String status, String query, String category, String color, String season, int page, int size, String sort) {
+        return listCloset(owner, status, query, category, color, season, page, size, sort, "");
+    }
+    public ClosetPage listCloset(String owner, String status, String query, String category, String color, String season, int page, int size, String sort, String tag) {
         if (page < 1 || size < 1 || size > 50) throw ProcessingException.invalid("page 从 1 开始，size 为 1 到 50。");
         if (!CLOSET_SORTS.contains(sort)) throw ProcessingException.invalid("sort 只能是 " + String.join("、", new TreeSet<>(CLOSET_SORTS)) + "。");
         var statuses = Set.of(status.split(","));
-        var rows = sorted(owner, projection(owner).stream().filter(g -> statuses.contains(g.status()))
+        String exactTag = tag == null || tag.isEmpty() ? "" : GarmentMarkService.normalizeTag(tag);
+        var available = exactTag.isEmpty() ? projection(owner) : taggedProjection(owner, exactTag);
+        var rows = sorted(owner, available.stream().filter(g -> statuses.contains(g.status()))
             .filter(g -> matches(g, query, category, color, season)).toList(), sort);
         int from = (int)Math.min(rows.size(), (long)(page - 1) * size), to = Math.min(rows.size(), from + size);
         return new ClosetPage(views(rows.subList(from, to).stream().map(Projection::id).toList()), rows.size(), page, size);
@@ -234,10 +239,47 @@ public class GarmentRepository {
             Map<String,List<String>> fields, String family, boolean wearingConfirmed) {}
     /** Lightweight authoritative projection; no images, tasks or model calls. */
     public List<Projection> projection(String owner) {
-        return jdbc.query("SELECT id,revision,closet_status,name,favorite,automatic_json,overrides_json FROM garment WHERE owner_username=? ORDER BY updated_at_ms DESC,id DESC", (rs,n) -> {
-            var userValues=overrides(rs.getString("overrides_json"));var fields=effectiveOf(rs.getString("automatic_json"),rs.getString("overrides_json"));
-            return new Projection(UUID.fromString(rs.getString("id")),rs.getLong("revision"),rs.getString("closet_status"),rs.getString("name"),rs.getBoolean("favorite"),fields,ClosetClassification.family(fields.getOrDefault("category",List.of())),List.of("fit","thickness","wearingModes").stream().allMatch(k -> userValues.containsKey(k)&&!userValues.get(k).isEmpty()));
-        },owner);
+        return jdbc.query("SELECT id,revision,closet_status,name,favorite,automatic_json,overrides_json FROM garment WHERE owner_username=? ORDER BY updated_at_ms DESC,id DESC",
+                (rs, n) -> projectionRow(rs), owner);
+    }
+    private List<Projection> taggedProjection(String owner, String tag) {
+        return jdbc.query("""
+                SELECT g.id,g.revision,g.closet_status,g.name,g.favorite,g.automatic_json,g.overrides_json,m.tags_json
+                FROM garment g JOIN garment_user_mark m ON m.garment_id=g.id AND m.owner_username=g.owner_username
+                WHERE g.owner_username=? ORDER BY g.updated_at_ms DESC,g.id DESC
+                """, rs -> {
+            var rows = new ArrayList<Projection>();
+            while (rs.next()) {
+                if (GarmentMarkService.contains(json.readTree(rs.getString("tags_json")), tag)) rows.add(projectionRow(rs));
+            }
+            return rows;
+        }, owner);
+    }
+
+    /** Exact tag filter for wardrobe search. Null means the request did not restrict the candidates. */
+    public Set<String> searchTagCandidates(String owner, String tag) {
+        String exactTag = tag == null ? "" : GarmentMarkService.normalizeTag(tag);
+        if (exactTag.isEmpty()) return null;
+        return jdbc.query("""
+                SELECT g.id,m.tags_json FROM garment_user_mark m
+                JOIN garment g ON g.id=m.garment_id AND g.owner_username=m.owner_username
+                WHERE m.owner_username=? AND g.closet_status IN ('ACTIVE','WANTED')
+                """, rs -> {
+            var ids = new HashSet<String>();
+            while (rs.next()) {
+                if (GarmentMarkService.contains(json.readTree(rs.getString(2)), exactTag)) ids.add(rs.getString(1));
+            }
+            return ids;
+        }, owner);
+    }
+    private Projection projectionRow(java.sql.ResultSet rs) throws java.sql.SQLException {
+        String automatic = rs.getString("automatic_json"), overrides = rs.getString("overrides_json");
+        var userValues = overrides(overrides);
+        var fields = effectiveOf(automatic, overrides);
+        return new Projection(UUID.fromString(rs.getString("id")), rs.getLong("revision"), rs.getString("closet_status"),
+                rs.getString("name"), rs.getBoolean("favorite"), fields,
+                ClosetClassification.family(fields.getOrDefault("category", List.of())),
+                List.of("fit", "thickness", "wearingModes").stream().allMatch(k -> userValues.containsKey(k) && !userValues.get(k).isEmpty()));
     }
     /** Projection plus where each effective field came from: USER for owner edits, otherwise the recognition state. */
     public record Sourced(Projection projection, Map<String,String> fieldStatus) {}
@@ -480,6 +522,7 @@ public class GarmentRepository {
             String target = request.wanted() == null ? (WANTED.equals(current.status()) ? WANTED : "ACTIVE") : request.wanted() ? WANTED : "ACTIVE";
             jdbc.update("UPDATE garment SET overrides_json=?,display_asset_id=?,source_origin=CASE WHEN source_origin='PRESET' THEN 'USER_UPLOAD' ELSE source_origin END,display_user_selected=1,closet_status=?,restore_status=NULL,revision=revision+1,updated_at_ms=? WHERE id=?",
                     json.writeValueAsString(values), request.assetId().toString(), target, now, id.toString());
+            if (WANTED.equals(target)) clearWantedMarkFields(id, now);
             bumpQuickSelection(id);
         });
         return get(id);
@@ -495,9 +538,33 @@ public class GarmentRepository {
             if (!KEPT.contains(current.status())) throw ProcessingException.invalid("DRAFT".equals(current.status()) ? "请先确认入柜，再标记是否已拥有。" : "回收站中的衣物请先恢复。");
             String target = owned ? "ACTIVE" : WANTED;
             if (target.equals(current.status())) return;
-            jdbc.update("UPDATE garment SET closet_status=?,revision=revision+1,updated_at_ms=? WHERE id=?", target, System.currentTimeMillis(), id.toString());
+            long now = System.currentTimeMillis();
+            jdbc.update("UPDATE garment SET closet_status=?,revision=revision+1,updated_at_ms=? WHERE id=?", target, now, id.toString());
+            if (WANTED.equals(target)) clearWantedMarkFields(id, now);
         });
         return get(id);
+    }
+
+    /** Quick intake admits only drafts. Keep the status change and mark cleanup in the same transaction. */
+    public void admitQuickIntake(UUID id) {
+        tx.executeWithoutResult(t -> {
+            int updated = jdbc.update("""
+                    UPDATE garment SET closet_status=CASE WHEN EXISTS(
+                        SELECT 1 FROM quick_intake q JOIN workflow_job j ON j.id=q.id WHERE j.garment_id=garment.id AND q.admit_wanted=TRUE
+                    ) THEN 'WANTED' ELSE 'ACTIVE' END,revision=revision+1 WHERE id=? AND closet_status='DRAFT'
+                    """, id.toString());
+            if (updated != 0) clearWantedMarkFields(id, System.currentTimeMillis());
+        });
+    }
+
+    private void clearWantedMarkFields(UUID id, long now) {
+        jdbc.update("""
+                UPDATE garment_user_mark SET purchase_price_minor=NULL,purchase_currency=NULL,purchase_date=NULL,
+                    hold_status='NONE',hold_until=NULL,updated_at_ms=?
+                WHERE garment_id=? AND (purchase_price_minor IS NOT NULL OR purchase_currency IS NOT NULL
+                    OR purchase_date IS NOT NULL OR hold_status<>'NONE' OR hold_until IS NOT NULL)
+                AND EXISTS(SELECT 1 FROM garment WHERE id=garment_user_mark.garment_id AND closet_status='WANTED')
+                """, now, id.toString());
     }
 
     public View trash(UUID id, Long revision) {

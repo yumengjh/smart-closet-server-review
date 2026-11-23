@@ -1,5 +1,6 @@
 package com.smartcloset.api;
 
+import com.smartcloset.image.ProcessingException;
 import com.smartcloset.outfit.OutfitRepository;
 import com.smartcloset.security.ClosetIdentity;
 import java.util.List;
@@ -17,8 +18,9 @@ public class OutfitController {
     }
 
     @GetMapping
-    public List<OutfitRepository.View> list() {
-        return outfits.list(ClosetIdentity.username());
+    public List<OutfitRepository.View> list(@RequestParam(required = false) Boolean favorite,
+                                            @RequestParam(required = false) UUID collection) {
+        return outfits.list(ClosetIdentity.username(), favorite, collection);
     }
 
     @GetMapping("/{id}")
@@ -26,9 +28,21 @@ public class OutfitController {
         return outfits.get(id, ClosetIdentity.username());
     }
 
+    public record FavoriteRequest(Boolean favorite) {}
+
+    @PatchMapping("/{id}/favorite")
+    public OutfitRepository.Favorite favorite(@PathVariable UUID id, @RequestBody FavoriteRequest request) {
+        if (request.favorite() == null) throw ProcessingException.invalid("请指定是否想穿。");
+        return outfits.setFavorite(id, ClosetIdentity.username(), request.favorite());
+    }
+
+    public record CreateRequest(Long revision, String name, OutfitRepository.SceneWrite scene, String recommendationLogId,
+                                UUID inspirationId) {}
+
     @PostMapping
-    public OutfitRepository.View create(@RequestBody OutfitRepository.SaveRequest request) {
-        return outfits.create(request, ClosetIdentity.username());
+    public OutfitRepository.View create(@RequestBody CreateRequest request) {
+        var save = new OutfitRepository.SaveRequest(request.revision(), request.name(), request.scene(), request.recommendationLogId());
+        return outfits.create(save, ClosetIdentity.username(), request.inspirationId());
     }
 
     @PutMapping("/{id}")
