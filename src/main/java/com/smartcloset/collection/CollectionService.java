@@ -26,8 +26,10 @@ public class CollectionService {
             FROM collection c WHERE c.owner_username=?
             """;
 
+    /** coverThumbUrls：最近放入的至多 3 张图（体验改版：合集卡片叠成一摞）；coverOutfitId：只有搭配时由前端画搭配缩略图。 */
     public record View(UUID id, String name, int sortOrder, int outfitCount, int inspirationCount,
-                       String coverThumbUrl, long createdAt, long updatedAt) {}
+                       String coverThumbUrl, long createdAt, long updatedAt, List<String> coverThumbUrls, String coverOutfitId) {}
+    public record ItemRef(String kind, UUID refId) {}
     public record Listing(List<View> items, int max) {}
     private record Items(int count, long latest, boolean containsRef) {}
 
@@ -56,7 +58,7 @@ public class CollectionService {
         long now = System.currentTimeMillis();
         jdbc.update("INSERT INTO collection(id,owner_username,name,sort_order,created_at_ms,updated_at_ms) VALUES(?,?,?,0,?,?)",
                 id.toString(), owner, cleaned, now, now);
-        return new View(id, cleaned, 0, 0, 0, null, now, now);
+        return new View(id, cleaned, 0, 0, 0, null, now, now, List.of(), null);
     }
 
     @Transactional
@@ -75,7 +77,7 @@ public class CollectionService {
         jdbc.update("UPDATE collection SET name=?, sort_order=?, updated_at_ms=? WHERE id=? AND owner_username=?",
                 nextName, nextSortOrder, now, collectionId, owner);
         return new View(id, nextName, nextSortOrder, current.outfitCount(), current.inspirationCount(),
-                current.coverThumbUrl(), current.createdAt(), now);
+                current.coverThumbUrl(), current.createdAt(), now, current.coverThumbUrls(), current.coverOutfitId());
     }
 
     @Transactional
@@ -107,6 +109,19 @@ public class CollectionService {
                 collectionId, kind, ref, addedAt);
     }
 
+    /** 从合集这一侧一次放入或移出多项（体验改版：合集页“添加”与多选移出）。全部成功或全部不变。 */
+    @Transactional
+    public void addItems(String owner, UUID id, List<ItemRef> refs) {
+        if (refs == null || refs.isEmpty() || refs.size() > 100) throw ProcessingException.invalid("一次放入 1～100 项。");
+        for (var ref : refs) addItem(owner, id, ref.kind(), ref.refId());
+    }
+
+    @Transactional
+    public void removeItems(String owner, UUID id, List<ItemRef> refs) {
+        if (refs == null || refs.isEmpty() || refs.size() > 500) throw ProcessingException.invalid("一次移出 1～500 项。");
+        for (var ref : refs) removeItem(owner, id, ref.kind(), ref.refId());
+    }
+
     @Transactional
     public void removeItem(String owner, UUID id, String kind, UUID refId) {
         validateItem(kind, refId);
@@ -118,9 +133,16 @@ public class CollectionService {
     }
 
     private View view(ResultSet rs, int rowNumber) throws SQLException {
-        return new View(UUID.fromString(rs.getString("id")), rs.getString("name"), rs.getInt("sort_order"),
+        String id = rs.getString("id");
+        var covers = inspirationEnabled ? jdbc.queryForList(
+                "SELECT ref_id FROM collection_item WHERE collection_id=? AND kind='INSPIRATION' ORDER BY added_at_ms DESC, ref_id LIMIT 3",
+                String.class, id).stream().map(this::coverThumbUrl).toList() : List.<String>of();
+        var outfit = jdbc.queryForList(
+                "SELECT ref_id FROM collection_item WHERE collection_id=? AND kind='OUTFIT' ORDER BY added_at_ms DESC, ref_id LIMIT 1",
+                String.class, id).stream().findFirst().orElse(null);
+        return new View(UUID.fromString(id), rs.getString("name"), rs.getInt("sort_order"),
                 rs.getInt("outfit_count"), rs.getInt("inspiration_count"), coverThumbUrl(rs.getString("cover_inspiration")),
-                rs.getLong("created_at_ms"), rs.getLong("updated_at_ms"));
+                rs.getLong("created_at_ms"), rs.getLong("updated_at_ms"), covers, outfit);
     }
 
     private String coverThumbUrl(String inspirationId) {

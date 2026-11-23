@@ -56,6 +56,20 @@ public class CollectionController {
         collections.addItem(ClosetIdentity.username(), id, request.kind(), request.refId());
     }
 
+    public record ItemBatch(java.util.List<CollectionService.ItemRef> items) {}
+
+    @PostMapping("/{id}/items/batch")
+    public org.springframework.http.ResponseEntity<Void> addItems(@PathVariable UUID id, @RequestBody ItemBatch batch) {
+        collections.addItems(ClosetIdentity.username(), id, batch == null ? null : batch.items());
+        return org.springframework.http.ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/{id}/items/remove")
+    public org.springframework.http.ResponseEntity<Void> removeItems(@PathVariable UUID id, @RequestBody ItemBatch batch) {
+        collections.removeItems(ClosetIdentity.username(), id, batch == null ? null : batch.items());
+        return org.springframework.http.ResponseEntity.noContent().build();
+    }
+
     @DeleteMapping("/{id}/items/{kind}/{refId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void removeItem(@PathVariable UUID id, @PathVariable String kind, @PathVariable UUID refId) {
