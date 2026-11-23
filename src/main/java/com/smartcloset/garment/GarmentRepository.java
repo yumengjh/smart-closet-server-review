@@ -255,6 +255,23 @@ public class GarmentRepository {
             return rows;
         }, owner);
     }
+
+    /** Exact tag filter for wardrobe search. Null means the request did not restrict the candidates. */
+    public Set<String> searchTagCandidates(String owner, String tag) {
+        String exactTag = tag == null ? "" : GarmentMarkService.normalizeTag(tag);
+        if (exactTag.isEmpty()) return null;
+        return jdbc.query("""
+                SELECT g.id,m.tags_json FROM garment_user_mark m
+                JOIN garment g ON g.id=m.garment_id AND g.owner_username=m.owner_username
+                WHERE m.owner_username=? AND g.closet_status IN ('ACTIVE','WANTED')
+                """, rs -> {
+            var ids = new HashSet<String>();
+            while (rs.next()) {
+                if (GarmentMarkService.contains(json.readTree(rs.getString(2)), exactTag)) ids.add(rs.getString(1));
+            }
+            return ids;
+        }, owner);
+    }
     private Projection projectionRow(java.sql.ResultSet rs) throws java.sql.SQLException {
         String automatic = rs.getString("automatic_json"), overrides = rs.getString("overrides_json");
         var userValues = overrides(overrides);
