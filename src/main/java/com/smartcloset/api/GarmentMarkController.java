@@ -26,6 +26,11 @@ public class GarmentMarkController {
         return marks.replace(ClosetIdentity.username(), id, body);
     }
 
+    @PutMapping("/{id}/hold")
+    public GarmentMarkService.Mark updateHold(@PathVariable UUID id, @RequestBody JsonNode body) {
+        return marks.updateHold(ClosetIdentity.username(), id, body);
+    }
+
     @GetMapping("/marks")
     public Items<GarmentMarkService.GarmentTags> batch(@RequestParam(defaultValue = "") String ids) {
         return new Items<>(marks.batch(ClosetIdentity.username(), ids));

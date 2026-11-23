@@ -1,8 +1,9 @@
 package com.smartcloset.garment;
 
+import com.smartcloset.garment.GarmentHolds.Status;
 import com.smartcloset.image.ProcessingException;
+import com.smartcloset.recommend.Intent;
 import java.time.LocalDate;
-import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.*;
 import java.util.regex.Pattern;
@@ -18,39 +19,48 @@ import tools.jackson.databind.ObjectMapper;
 public class GarmentMarkService {
     private static final int MAX_BATCH_SIZE = 200;
     private static final Pattern TAG_EDGE_WHITESPACE = Pattern.compile("^[\\s\uFEFF]+|[\\s\uFEFF]+$", Pattern.UNICODE_CHARACTER_CLASS);
-    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final Pattern ISO_DATE = Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}");
 
     public record Mark(UUID garmentId, List<String> tags, String note, Long purchasePriceMinor, String purchaseCurrency,
-                       String purchaseDate, int wearCount, String lastWornOn, Long updatedAt) {}
-    public record GarmentTags(UUID garmentId, List<String> tags) {}
+                       String purchaseDate, int wearCount, String lastWornOn, Long updatedAt,
+                       Status holdStatus, String holdUntil, boolean holdActive) {}
+    public record GarmentTags(UUID garmentId, List<String> tags, Status holdStatus) {}
     public record TagCount(String name, int count) {}
-    private record Values(List<String> tags, String note, Long price, String currency, LocalDate date, Long updatedAt) {}
+    private record Values(List<String> tags, String note, Long price, String currency, LocalDate date, Long updatedAt,
+                          String holdStatus, LocalDate holdUntil) {}
     private record Wear(int count, LocalDate lastWornOn) {}
-    private static final Values EMPTY = new Values(List.of(), null, null, null, null, null);
+    private static final Values EMPTY = new Values(List.of(), null, null, null, null, null, null, null);
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    private final GarmentHolds holds;
     private final TransactionTemplate tx;
 
-    public GarmentMarkService(JdbcTemplate jdbc, ObjectMapper json, PlatformTransactionManager manager) {
+    public GarmentMarkService(JdbcTemplate jdbc, ObjectMapper json, GarmentHolds holds, PlatformTransactionManager manager) {
         this.jdbc = jdbc;
         this.json = json;
+        this.holds = holds;
         this.tx = new TransactionTemplate(manager);
     }
 
     public Mark get(String owner, UUID id) {
+        return mark(owner, id, readValues(owner, id), LocalDate.now(Intent.BUSINESS_ZONE));
+    }
+
+    private Values readValues(String owner, UUID id) {
         var rows = jdbc.query("""
-                SELECT m.tags_json,m.note,m.purchase_price_minor,m.purchase_currency,m.purchase_date,m.updated_at_ms
+                SELECT m.tags_json,m.note,m.purchase_price_minor,m.purchase_currency,m.purchase_date,m.updated_at_ms,
+                       m.hold_status,m.hold_until
                 FROM garment g LEFT JOIN garment_user_mark m ON m.garment_id=g.id AND m.owner_username=g.owner_username
                 WHERE g.id=? AND g.owner_username=?
                 """, (rs, n) -> {
             String tags = rs.getString(1);
             if (tags == null) return EMPTY;
             return new Values(readTags(tags), rs.getString(2), rs.getObject(3, Long.class), rs.getString(4),
-                    rs.getObject(5, LocalDate.class), rs.getObject(6, Long.class));
+                    rs.getObject(5, LocalDate.class), rs.getObject(6, Long.class), rs.getString(7), rs.getObject(8, LocalDate.class));
         }, id.toString(), owner);
         if (rows.isEmpty()) throw notFound();
-        return mark(owner, id, rows.getFirst());
+        return rows.getFirst();
     }
 
     public Mark replace(String owner, UUID id, JsonNode body) {
@@ -64,9 +74,31 @@ public class GarmentMarkService {
                     MERGE INTO garment_user_mark(garment_id,owner_username,tags_json,note,purchase_price_minor,purchase_currency,purchase_date,updated_at_ms)
                     KEY(garment_id) VALUES(?,?,?,?,?,?,?,?)
                     """, id.toString(), owner, json.writeValueAsString(next.tags()), next.note(), next.price(), next.currency(), next.date(), next.updatedAt());
-            return next;
+            return jdbc.queryForObject("SELECT hold_status,hold_until FROM garment_user_mark WHERE garment_id=? AND owner_username=?",
+                    (rs, n) -> new Values(next.tags(), next.note(), next.price(), next.currency(), next.date(), next.updatedAt(),
+                            rs.getString(1), rs.getObject(2, LocalDate.class)), id.toString(), owner);
         });
-        return mark(owner, id, values);
+        return mark(owner, id, values, LocalDate.now(Intent.BUSINESS_ZONE));
+    }
+
+    public Mark updateHold(String owner, UUID id, JsonNode body) {
+        if (body == null || !body.isObject()) throw invalid("临时状态须为 JSON 对象。");
+        String rawStatus = text(body, "status");
+        if (rawStatus == null) throw invalid("请指定临时状态。");
+        Status state;
+        try {
+            state = Status.valueOf(rawStatus);
+        } catch (IllegalArgumentException e) {
+            throw invalid("临时状态须为 NONE、LAUNDRY、REPAIR、LENT 或 STORED。");
+        }
+        String rawUntil = text(body, "until");
+        LocalDate until = rawUntil == null ? null : parseDate(rawUntil, "临时状态截止日期");
+        LocalDate today = LocalDate.now(Intent.BUSINESS_ZONE);
+        Values values = tx.execute(status -> {
+            holds.update(owner, id, state, until, today);
+            return readValues(owner, id);
+        });
+        return mark(owner, id, values, today);
     }
 
     public List<GarmentTags> batch(String owner, String ids) {
@@ -89,10 +121,15 @@ public class GarmentMarkService {
         args.add(owner);
         var found = new HashMap<String, GarmentTags>();
         String placeholders = String.join(",", Collections.nCopies(keys.size(), "?"));
-        jdbc.query("SELECT g.id,m.tags_json FROM garment g LEFT JOIN garment_user_mark m ON m.garment_id=g.id AND m.owner_username=g.owner_username"
-                + " WHERE g.id IN (" + placeholders + ") AND g.owner_username=?", rs -> {
+        LocalDate today = LocalDate.now(Intent.BUSINESS_ZONE);
+        jdbc.query("""
+                SELECT g.id,m.tags_json,m.hold_status,m.hold_until FROM garment g
+                LEFT JOIN garment_user_mark m ON m.garment_id=g.id AND m.owner_username=g.owner_username
+                WHERE g.id IN (%s) AND g.owner_username=?
+                """.formatted(placeholders), rs -> {
             String id = rs.getString(1);
-            found.put(id, new GarmentTags(UUID.fromString(id), readTags(rs.getString(2))));
+            Status holdStatus = Status.effective(rs.getString(3), rs.getObject(4, LocalDate.class), today);
+            found.put(id, new GarmentTags(UUID.fromString(id), readTags(rs.getString(2)), holdStatus));
         }, args.toArray());
         return keys.stream().map(found::get).filter(Objects::nonNull).toList();
     }
@@ -110,7 +147,7 @@ public class GarmentMarkService {
                 .sorted(Comparator.comparingInt(TagCount::count).reversed().thenComparing(TagCount::name)).toList();
     }
 
-    private Mark mark(String owner, UUID id, Values values) {
+    private Mark mark(String owner, UUID id, Values values, LocalDate today) {
         String key = id.toString();
         Wear wear = jdbc.query("SELECT garment_ids_json,worn_on FROM wear_log WHERE owner_username=? ORDER BY worn_on DESC", rs -> {
             int count = 0;
@@ -123,8 +160,10 @@ public class GarmentMarkService {
             }
             return new Wear(count, last);
         }, owner);
+        Status holdStatus = Status.effective(values.holdStatus(), values.holdUntil(), today);
         return new Mark(id, values.tags(), values.note(), values.price(), values.currency(),
-                dateString(values.date()), wear.count(), dateString(wear.lastWornOn()), values.updatedAt());
+                dateString(values.date()), wear.count(), dateString(wear.lastWornOn()), values.updatedAt(),
+                holdStatus, dateString(values.holdUntil()), holdStatus != Status.NONE);
     }
 
     private static Values replacement(JsonNode body, boolean wanted) {
@@ -159,17 +198,12 @@ public class GarmentMarkService {
         }
         LocalDate date = null;
         if (rawDate != null) {
-            try {
-                if (!rawDate.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) throw invalid("购买日期须为 YYYY-MM-DD。");
-                date = LocalDate.parse(rawDate);
-            } catch (DateTimeParseException e) {
-                throw invalid("购买日期须为有效的 YYYY-MM-DD 日期。");
-            }
-            if (date.isAfter(LocalDate.now(BUSINESS_ZONE))) throw invalid("购买日期不能晚于今天。");
+            date = parseDate(rawDate, "购买日期");
+            if (date.isAfter(LocalDate.now(Intent.BUSINESS_ZONE))) throw invalid("购买日期不能晚于今天。");
         }
         if (wanted) currency = null;
         else if (price != null && currency == null) currency = "CNY";
-        return new Values(List.copyOf(tags), note, price, currency, date, System.currentTimeMillis());
+        return new Values(List.copyOf(tags), note, price, currency, date, System.currentTimeMillis(), null, null);
     }
     private List<String> readTags(String stored) {
         if (stored == null) return List.of();
@@ -193,6 +227,15 @@ public class GarmentMarkService {
         if (value == null || value.isNull()) return null;
         if (!value.isString()) throw invalid(name + " 须为字符串。");
         return value.asText();
+    }
+
+    private static LocalDate parseDate(String raw, String label) {
+        if (!ISO_DATE.matcher(raw).matches()) throw invalid(label + "须为 YYYY-MM-DD。");
+        try {
+            return LocalDate.parse(raw);
+        } catch (DateTimeParseException e) {
+            throw invalid(label + "须为有效的 YYYY-MM-DD 日期。");
+        }
     }
 
     private static String dateString(LocalDate date) { return date == null ? null : date.toString(); }

@@ -522,7 +522,7 @@ public class GarmentRepository {
             String target = request.wanted() == null ? (WANTED.equals(current.status()) ? WANTED : "ACTIVE") : request.wanted() ? WANTED : "ACTIVE";
             jdbc.update("UPDATE garment SET overrides_json=?,display_asset_id=?,source_origin=CASE WHEN source_origin='PRESET' THEN 'USER_UPLOAD' ELSE source_origin END,display_user_selected=1,closet_status=?,restore_status=NULL,revision=revision+1,updated_at_ms=? WHERE id=?",
                     json.writeValueAsString(values), request.assetId().toString(), target, now, id.toString());
-            if (WANTED.equals(target)) clearWantedPurchase(id, now);
+            if (WANTED.equals(target)) clearWantedMarkFields(id, now);
             bumpQuickSelection(id);
         });
         return get(id);
@@ -540,12 +540,12 @@ public class GarmentRepository {
             if (target.equals(current.status())) return;
             long now = System.currentTimeMillis();
             jdbc.update("UPDATE garment SET closet_status=?,revision=revision+1,updated_at_ms=? WHERE id=?", target, now, id.toString());
-            if (WANTED.equals(target)) clearWantedPurchase(id, now);
+            if (WANTED.equals(target)) clearWantedMarkFields(id, now);
         });
         return get(id);
     }
 
-    /** Quick intake admits only drafts. Keep the status change and purchase cleanup in the same transaction. */
+    /** Quick intake admits only drafts. Keep the status change and mark cleanup in the same transaction. */
     public void admitQuickIntake(UUID id) {
         tx.executeWithoutResult(t -> {
             int updated = jdbc.update("""
@@ -553,14 +553,16 @@ public class GarmentRepository {
                         SELECT 1 FROM quick_intake q JOIN workflow_job j ON j.id=q.id WHERE j.garment_id=garment.id AND q.admit_wanted=TRUE
                     ) THEN 'WANTED' ELSE 'ACTIVE' END,revision=revision+1 WHERE id=? AND closet_status='DRAFT'
                     """, id.toString());
-            if (updated != 0) clearWantedPurchase(id, System.currentTimeMillis());
+            if (updated != 0) clearWantedMarkFields(id, System.currentTimeMillis());
         });
     }
 
-    private void clearWantedPurchase(UUID id, long now) {
+    private void clearWantedMarkFields(UUID id, long now) {
         jdbc.update("""
-                UPDATE garment_user_mark SET purchase_price_minor=NULL,purchase_currency=NULL,purchase_date=NULL,updated_at_ms=?
-                WHERE garment_id=? AND (purchase_price_minor IS NOT NULL OR purchase_currency IS NOT NULL OR purchase_date IS NOT NULL)
+                UPDATE garment_user_mark SET purchase_price_minor=NULL,purchase_currency=NULL,purchase_date=NULL,
+                    hold_status='NONE',hold_until=NULL,updated_at_ms=?
+                WHERE garment_id=? AND (purchase_price_minor IS NOT NULL OR purchase_currency IS NOT NULL
+                    OR purchase_date IS NOT NULL OR hold_status<>'NONE' OR hold_until IS NOT NULL)
                 AND EXISTS(SELECT 1 FROM garment WHERE id=garment_user_mark.garment_id AND closet_status='WANTED')
                 """, now, id.toString());
     }
