@@ -16,7 +16,7 @@ public record FeedbackProperties(
         @DefaultValue("3") int anonymousAddressHourly,
         @DefaultValue("10") int anonymousAddressDaily,
         @DefaultValue("60") int anonymousGlobalHourly,
-        @DefaultValue("18") int challengeDifficulty,
+        @DefaultValue("20") int challengeDifficulty,
         @DefaultValue("3s") Duration challengeMinWait,
         @DefaultValue("30m") Duration challengeTtl,
         @DefaultValue("30") int contactRetentionDays) {
