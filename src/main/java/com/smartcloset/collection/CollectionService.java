@@ -153,7 +153,7 @@ public class CollectionService {
                     (rs, n) -> rs.getString(1), refId, owner);
             if (outfits.isEmpty()) throw new ProcessingException(HttpStatus.NOT_FOUND, "OUTFIT_NOT_FOUND", "没有找到这套搭配。");
         } else if (!inspirationEnabled || !jdbc.queryForObject(
-                "SELECT EXISTS(SELECT 1 FROM inspiration WHERE id=? AND owner_username=?)", Boolean.class, refId, owner)) {
+                "SELECT EXISTS(SELECT 1 FROM inspiration WHERE id=? AND owner_username=? AND (reject_reason IS NULL OR reject_reason<>'MINOR_LIKELY'))", Boolean.class, refId, owner)) {
             throw new ProcessingException(HttpStatus.NOT_FOUND, "INSPIRATION_NOT_FOUND", "没有找到这条穿搭收藏。");
         }
     }

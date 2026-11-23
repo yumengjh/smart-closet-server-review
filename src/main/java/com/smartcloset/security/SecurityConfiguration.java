@@ -18,6 +18,7 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfException;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
@@ -166,6 +167,19 @@ public class SecurityConfiguration {
                 chain.doFilter(request, response);
             }
         }, org.springframework.web.filter.CorsFilter.class);
+        // An Android share sent before the service worker takes control only redirects. Do not parse its multipart body.
+        var shareFallback = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/inspirations/share");
+        http.addFilterBefore(new org.springframework.web.filter.OncePerRequestFilter() {
+            @Override protected void doFilterInternal(jakarta.servlet.http.HttpServletRequest request, HttpServletResponse response,
+                    jakarta.servlet.FilterChain chain) throws jakarta.servlet.ServletException, IOException {
+                if (!shareFallback.matches(request)) {
+                    chain.doFilter(request, response);
+                    return;
+                }
+                response.setStatus(HttpServletResponse.SC_SEE_OTHER);
+                response.setHeader("Location", request.getContextPath() + "/inspirations?shared=0");
+            }
+        }, org.springframework.security.web.csrf.CsrfFilter.class);
         // Issue #128: body ceiling before CSRF, login and controllers parse anything; after CORS so the 413 is readable cross-origin.
         http.addFilterAfter(new RequestBodyLimitFilter(limits.maxBodySize().toBytes(), limits.authMaxBodySize().toBytes()),
                 org.springframework.web.filter.CorsFilter.class);
