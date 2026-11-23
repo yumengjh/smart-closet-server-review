@@ -21,8 +21,8 @@ public class CollectionService {
             SELECT c.id, c.name, c.sort_order, c.created_at_ms, c.updated_at_ms,
                    (SELECT COUNT(*) FROM collection_item i WHERE i.collection_id=c.id AND i.kind='OUTFIT') AS outfit_count,
                    (SELECT COUNT(*) FROM collection_item i WHERE i.collection_id=c.id AND i.kind='INSPIRATION') AS inspiration_count,
-                   (SELECT CASE WHEN i.kind='INSPIRATION' THEN i.ref_id END FROM collection_item i
-                    WHERE i.collection_id=c.id ORDER BY i.added_at_ms DESC, i.kind, i.ref_id LIMIT 1) AS cover_inspiration
+                   (SELECT i.ref_id FROM collection_item i WHERE i.collection_id=c.id AND i.kind='INSPIRATION'
+                    ORDER BY i.added_at_ms DESC, i.ref_id LIMIT 1) AS cover_inspiration
             FROM collection c WHERE c.owner_username=?
             """;
 
@@ -124,7 +124,7 @@ public class CollectionService {
     }
 
     private String coverThumbUrl(String inspirationId) {
-        // The browser draws outfit thumbnails from their scenes, so outfits have no thumbnail URL.
+        // When there is no inspiration cover, the client can draw a thumbnail from its outfit scene.
         return inspirationEnabled && inspirationId != null ? InspirationService.PATH + "/" + inspirationId + "/thumb" : null;
     }
 
