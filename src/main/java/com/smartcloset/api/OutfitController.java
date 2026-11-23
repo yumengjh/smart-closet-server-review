@@ -36,9 +36,13 @@ public class OutfitController {
         return outfits.setFavorite(id, ClosetIdentity.username(), request.favorite());
     }
 
+    public record CreateRequest(Long revision, String name, OutfitRepository.SceneWrite scene, String recommendationLogId,
+                                UUID inspirationId) {}
+
     @PostMapping
-    public OutfitRepository.View create(@RequestBody OutfitRepository.SaveRequest request) {
-        return outfits.create(request, ClosetIdentity.username());
+    public OutfitRepository.View create(@RequestBody CreateRequest request) {
+        var save = new OutfitRepository.SaveRequest(request.revision(), request.name(), request.scene(), request.recommendationLogId());
+        return outfits.create(save, ClosetIdentity.username(), request.inspirationId());
     }
 
     @PutMapping("/{id}")

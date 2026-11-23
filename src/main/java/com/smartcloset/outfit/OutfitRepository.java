@@ -90,6 +90,21 @@ public class OutfitRepository {
         return views(jdbc.query(sql.toString(), OutfitRepository::outfitRow, args.toArray()), owner);
     }
 
+    public Map<String, List<UUID>> inspirationOutfitIds(String owner, List<String> inspirationIds) {
+        if (inspirationIds.isEmpty()) return Map.of();
+        var args = new ArrayList<String>(inspirationIds.size() + 1);
+        args.add(owner);
+        args.addAll(inspirationIds);
+        var result = new HashMap<String, List<UUID>>();
+        String placeholders = String.join(",", Collections.nCopies(inspirationIds.size(), "?"));
+        jdbc.query("SELECT inspiration_id,id FROM outfit WHERE owner_username=? AND inspiration_id IN ("
+                + placeholders + ") ORDER BY updated_at_ms DESC,id DESC", rs -> {
+            result.computeIfAbsent(rs.getString("inspiration_id"), ignored -> new ArrayList<>())
+                    .add(UUID.fromString(rs.getString("id")));
+        }, args.toArray());
+        return result;
+    }
+
     public Favorite setFavorite(UUID id, String owner, boolean favorite) {
         if (jdbc.update("UPDATE outfit SET favorite=? WHERE id=? AND owner_username=?", favorite, id.toString(), owner) != 1)
             throw notFound();
@@ -113,16 +128,22 @@ public class OutfitRepository {
     }
 
     public View create(SaveRequest request, String owner) {
+        return create(request, owner, null);
+    }
+
+    public View create(SaveRequest request, String owner, UUID inspirationId) {
         validateRequest(request, true);
         return tx.execute(status -> {
+            String sourceId = inspirationId == null ? null : inspirationId.toString();
+            if (sourceId != null) validateInspirationSource(owner, sourceId);
             UUID id = UUID.randomUUID();
             long now = System.currentTimeMillis();
             String name = cleanName(request.name());
             Scene scene = snapshot(request.scene(), owner);
-            jdbc.update("INSERT INTO outfit(id,owner_username,name,scene_version,scene_json,revision,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,0,?,?)",
-                    id.toString(), owner, name, SCENE_VERSION, json.writeValueAsString(scene), now, now);
+            jdbc.update("INSERT INTO outfit(id,owner_username,name,scene_version,scene_json,revision,created_at_ms,updated_at_ms,inspiration_id) VALUES(?,?,?,?,?,0,?,?,?)",
+                    id.toString(), owner, name, SCENE_VERSION, json.writeValueAsString(scene), now, now, sourceId);
             recommendationSource(id, owner, request.recommendationLogId());
-            return new View(id, name, 0, now, now, scene);
+            return new View(id, name, 0, now, now, scene, false, List.of(), inspirationId);
         });
     }
 
@@ -141,6 +162,18 @@ public class OutfitRepository {
             return new View(id, name, current.revision() + 1, current.created(), now, scene, current.favorite(),
                     collectionIds(owner, List.of(current)).getOrDefault(id, List.of()), current.inspirationId());
         });
+    }
+
+    private void validateInspirationSource(String owner, String inspirationId) {
+        // Serialize validation and saving with inspiration deletion and minor rejection.
+        jdbc.queryForObject("SELECT username FROM closet_user WHERE username=? FOR UPDATE", String.class, owner);
+        int visible = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM inspiration WHERE owner_username=? AND id=?
+                AND (reject_reason IS NULL OR reject_reason<>'MINOR_LIKELY')
+                """, Integer.class, owner, inspirationId);
+        if (visible == 0) {
+            throw new ProcessingException(HttpStatus.NOT_FOUND, "INSPIRATION_NOT_FOUND", "没有找到这条穿搭收藏。");
+        }
     }
 
     private void recommendationSource(UUID outfitId, String owner, String logId) {
