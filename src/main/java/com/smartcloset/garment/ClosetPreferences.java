@@ -1,5 +1,6 @@
 package com.smartcloset.garment;
 
+import com.smartcloset.persistence.SqlDialect;
 import com.smartcloset.image.ProcessingException;
 import java.util.Map;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -47,12 +48,12 @@ public class ClosetPreferences {
         String label = changeLabel ? storedLabel(patch.get("wantedLabel")) : null;
         long now = System.currentTimeMillis();
         if (changeLabel && changeAnalytics) {
-            db.update("MERGE INTO closet_preference(owner_username,wanted_label,analytics_opt_out,updated_at_ms) KEY(owner_username) VALUES(?,?,?,?)",
+            db.update(SqlDialect.of(db).upsert("closet_preference", "owner_username", "owner_username,wanted_label,analytics_opt_out,updated_at_ms"),
                     owner, label, optOut, now);
         } else if (changeLabel) {
-            db.update("MERGE INTO closet_preference(owner_username,wanted_label,updated_at_ms) KEY(owner_username) VALUES(?,?,?)", owner, label, now);
+            db.update(SqlDialect.of(db).upsert("closet_preference", "owner_username", "owner_username,wanted_label,updated_at_ms"), owner, label, now);
         } else if (changeAnalytics) {
-            db.update("MERGE INTO closet_preference(owner_username,analytics_opt_out,updated_at_ms) KEY(owner_username) VALUES(?,?,?)", owner, optOut, now);
+            db.update(SqlDialect.of(db).upsert("closet_preference", "owner_username", "owner_username,analytics_opt_out,updated_at_ms"), owner, optOut, now);
         }
         return get(owner);
     }

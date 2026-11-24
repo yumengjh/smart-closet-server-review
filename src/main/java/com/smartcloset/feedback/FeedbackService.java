@@ -1,5 +1,6 @@
 package com.smartcloset.feedback;
 
+import com.smartcloset.persistence.SqlDialect;
 import com.smartcloset.BuildInfo;
 import com.smartcloset.image.ProcessingException;
 import com.smartcloset.notification.NotificationService;
@@ -261,7 +262,7 @@ public class FeedbackService {
         var rows = readSettings();
         if (!rows.isEmpty()) return rows.getFirst();
         try {
-            db.update("INSERT INTO feedback_setting(id,anonymous_enabled,revision,updated_at_ms) VALUES(1,?,1,?)", properties.anonymousEnabled(), clock.getAsLong());
+            SqlDialect.of(db).guardedUpdate(db, "INSERT INTO feedback_setting(id,anonymous_enabled,revision,updated_at_ms) VALUES(1,?,1,?)", properties.anonymousEnabled(), clock.getAsLong());
         } catch (DuplicateKeyException raced) { /* another request wrote the defaults first */ }
         return readSettings().getFirst();
     }
