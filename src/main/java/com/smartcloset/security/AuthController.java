@@ -24,15 +24,22 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/auth")
 public class AuthController {
     public record Credentials(String username, String password) {}
-    public record Registration(String username, String password, String displayName, String inviteCode) {}
+    /** {@code email} and {@code emailCode} are read only while mail is on (design 2026-11-24); otherwise ignored as before. */
+    public record Registration(String username, String password, String displayName, String inviteCode, String email, String emailCode) {}
     public record PortableLoginRequest(String token) {}
     public record PortableLinkRequest(String currentPassword) {}
     public record PasswordChange(String currentPassword, String newPassword, Boolean signOutOthers) {}
     public record AnalyticsView(boolean optOut) {}
+    /** {@code emailBound} / {@code emailMasked} appear only on /me while mail is on; null fields are left out, so nothing changes with mail off. */
     public record UserView(String username, String role, boolean mustChangePassword, boolean portableLogin, String displayName,
-                           @JsonInclude(JsonInclude.Include.NON_NULL) AnalyticsView analytics) {
+                           @JsonInclude(JsonInclude.Include.NON_NULL) AnalyticsView analytics,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) Boolean emailBound,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String emailMasked) {
         public UserView(String username, String role, boolean mustChangePassword, boolean portableLogin, String displayName) {
-            this(username, role, mustChangePassword, portableLogin, displayName, null);
+            this(username, role, mustChangePassword, portableLogin, displayName, null, null, null);
+        }
+        public UserView(String username, String role, boolean mustChangePassword, boolean portableLogin, String displayName, AnalyticsView analytics) {
+            this(username, role, mustChangePassword, portableLogin, displayName, analytics, null, null);
         }
     }
     private final AuthenticationManager authentication;
@@ -47,20 +54,25 @@ public class AuthController {
     private final ClosetLoginSessions loginSessions;
     private final AnalyticsSettings analytics;
     private final ClosetPreferences preferences;
+    private final EmailAccounts emails;
     public AuthController(AuthenticationManager authentication, SecurityContextRepository contexts, ClosetAccountService accounts, PortableLoginService portableLinks,
             LoginThrottle throttle, RegistrationService registrations, AccountEvents events, ClosetSessionRevoker sessions, SecurityAudit audit,
-            ClosetLoginSessions loginSessions, AnalyticsSettings analytics, ClosetPreferences preferences) {
+            ClosetLoginSessions loginSessions, AnalyticsSettings analytics, ClosetPreferences preferences, EmailAccounts emails) {
         this.authentication = authentication; this.contexts = contexts; this.accounts = accounts; this.portableLinks = portableLinks;
         this.throttle = throttle; this.registrations = registrations; this.events = events; this.sessions = sessions; this.audit = audit;
         this.loginSessions = loginSessions;
         this.analytics = analytics;
         this.preferences = preferences;
+        this.emails = emails;
     }
 
     @GetMapping("/csrf") public Map<String, String> csrf(CsrfToken token) { return Map.of("token", token.getToken()); }
 
     /** Every authentication failure (unknown, wrong password, disabled, locked) answers the same 401 so accounts cannot be probed. */
-    @PostMapping("/login") public ResponseEntity<?> login(@RequestBody Credentials credentials, HttpServletRequest request, HttpServletResponse response) {
+    @PostMapping("/login") public ResponseEntity<?> login(@RequestBody Credentials typed, HttpServletRequest request, HttpServletResponse response) {
+        // Design 2026-11-24 §4.4: with mail on, a bound address is turned into its username first, so both spellings share one throttle count.
+        String loginName = emails.resolveLogin(typed.username());
+        var credentials = loginName == typed.username() ? typed : new Credentials(loginName, typed.password());
         String address = request.getRemoteAddr();
         long wait = throttle.reserveLogin(credentials.username(), address);
         if (wait > 0) {
@@ -80,7 +92,12 @@ public class AuthController {
         }
     }
 
-    @GetMapping("/registration") public Map<String, String> registration() { return Map.of("mode", registrations.mode().name()); }
+    @GetMapping("/registration") public Map<String, Object> registration() {
+        if (!emails.available()) return Map.of("mode", registrations.mode().name());
+        var view = new java.util.LinkedHashMap<String, Object>();
+        view.put("mode", registrations.mode().name()); view.put("emailRequired", emails.emailRequired());
+        return view;
+    }
 
     /** Self registration signs the new account in exactly like a password login. */
     @PostMapping("/register") public ResponseEntity<?> register(@RequestBody Registration body, HttpServletRequest request, HttpServletResponse response) {
@@ -89,8 +106,18 @@ public class AuthController {
         long wait = throttle.tryRegister(request.getRemoteAddr());
         if (wait > 0) return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header("Retry-After", Long.toString(wait))
                 .body(Map.of("code", "REGISTRATION_THROTTLED", "message", "注册过于频繁，请稍后再试。"));
+        RegistrationService.EmailStep emailStep = null;
+        if (emails.available()) {
+            boolean given = body.email() != null && !body.email().isBlank();
+            if (emails.emailRequired() && (!given || body.emailCode() == null || body.emailCode().isBlank()))
+                return ResponseEntity.badRequest().body(Map.of("code", "EMAIL_REQUIRED", "message", "请填写邮箱和验证码。"));
+            if (given) emailStep = emails.registrationStep(body.email(), body.emailCode());
+        }
         RegistrationService.Registered registered;
-        try { registered = registrations.register(body.username(), body.password(), body.displayName(), body.inviteCode()); }
+        try {
+            registered = emailStep == null ? registrations.register(body.username(), body.password(), body.displayName(), body.inviteCode())
+                    : registrations.register(body.username(), body.password(), body.displayName(), body.inviteCode(), emailStep);
+        }
         catch (com.smartcloset.image.ProcessingException e) {
             if ("INVITE_INVALID".equals(e.code())) audit.inviteRejected(body.username(), e.code());
             // Site-wide daily cap (issue #129): tell the client to come back after midnight (Asia/Shanghai).
@@ -102,6 +129,7 @@ public class AuthController {
             throw e;
         }
         events.record(registered.username(), registered.username(), "REGISTERED", "via=" + registered.registeredVia());
+        if (emailStep != null) events.record(registered.username(), registered.username(), "EMAIL_BOUND", null);
         if (registered.inviteId() != null) audit.inviteUsed(registered.username(), registered.inviteId());
         var account = accounts.find(registered.username());
         var auth = UsernamePasswordAuthenticationToken.authenticated(account.username(), null, List.of(new SimpleGrantedAuthority("ROLE_" + account.role())));
@@ -157,8 +185,10 @@ public class AuthController {
         String name = ClosetIdentity.username(); var user = accounts.find(name);
         if (user == null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.UNAUTHORIZED);
         AnalyticsView analyticsView = analytics.available() ? new AnalyticsView("ADMIN".equals(user.role()) || preferences.analyticsOptOut(name)) : null;
+        var email = emails.available() ? emails.view(name) : null;
         return new UserView(user.username(), user.role(), user.mustChangePassword(),
-                request.getSession(false) != null && request.getSession(false).getAttribute(PortableLoginService.SESSION_LINK) != null, accounts.displayName(name), analyticsView);
+                request.getSession(false) != null && request.getSession(false).getAttribute(PortableLoginService.SESSION_LINK) != null, accounts.displayName(name), analyticsView,
+                email == null ? null : email.emailBound(), email == null ? null : email.emailMasked());
     }
 
 
@@ -174,6 +204,7 @@ public class AuthController {
             int revoked = Boolean.FALSE.equals(request.signOutOthers()) ? 0
                     : sessions.revokeOthers(name, servletRequest.getSession(false) == null ? null : servletRequest.getSession(false).getId());
             events.record(name, name, "PASSWORD_CHANGED", "revokedSessions=" + revoked);
+            if (emails.available()) emails.notify(emails.email(name), "修改了密码");
             return ResponseEntity.noContent().build();
         } catch (IllegalArgumentException e) { return ResponseEntity.badRequest().body(Map.of("message", e.getMessage())); }
     }

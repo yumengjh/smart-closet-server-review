@@ -75,9 +75,25 @@ public class RegistrationService {
                 Integer.class, System.currentTimeMillis());
     }
 
+    /**
+     * Extra step of a registration with a verified email (design 2026-11-24 §4.4): {@link #verify()} runs after every other check
+     * and before the account is created, {@link #bind(String)} right after it, both inside the registering transaction, so a failure
+     * leaves neither the account nor a consumed code behind.
+     */
+    public interface EmailStep {
+        void verify();
+        void bind(String username);
+    }
+
     /** Creates a USER that can work right away; the invite (when given or required) is consumed in the same transaction. */
     @Transactional
     public Registered register(String username, String password, String displayName, String inviteCode) {
+        return register(username, password, displayName, inviteCode, null);
+    }
+
+    /** As {@link #register(String, String, String, String)}, with an optional {@link EmailStep} (null = without email). */
+    @Transactional
+    public Registered register(String username, String password, String displayName, String inviteCode, EmailStep email) {
         var mode = mode();
         if (mode == AccountProperties.Registration.CLOSED)
             throw new ProcessingException(HttpStatus.FORBIDDEN, "REGISTRATION_CLOSED", "当前未开放注册，请联系管理员开通账号。");
@@ -98,9 +114,16 @@ public class RegistrationService {
         }
         if (accounts.taken(username)) throw taken();
         String via = inviteId != null ? "INVITE" : "OPEN";
+        if (email != null) {
+            // Username and password rules first, so a weak password does not cost the user an attempt at the code.
+            try { ClosetAccountService.checkUsername(username); ClosetAccountService.checkPassword(password); }
+            catch (IllegalArgumentException e) { throw invalid(e.getMessage()); }
+            email.verify();
+        }
         try { accounts.create(username, password, "USER", displayName, via, inviteId, false); }
         catch (ClosetAccountService.UsernameTakenException e) { throw taken(); }
         catch (IllegalArgumentException e) { throw invalid(e.getMessage()); }
+        if (email != null) email.bind(username);
         return new Registered(username, via, inviteId);
     }
 
