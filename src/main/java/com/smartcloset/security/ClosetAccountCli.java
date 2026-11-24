@@ -66,6 +66,13 @@ public final class ClosetAccountCli {
                     int segmentations = claimSegmentations(jdbc, storage, name);
                     System.out.printf("Legacy data claimed by %s: %d tasks, %d garments, %d standalone segmentations.%n", name, tasks, garments, segmentations);
                 }
+                case "mail-test" -> {
+                    // Design 2026-11-24 §3.4: one synchronous test mail with the CLOSET_MAIL_* variables; prints SENT or the error kind.
+                    String to = options.get("to");
+                    if (to == null || to.isBlank()) for (String arg : args) if (!arg.startsWith("--")) to = arg;
+                    if (to == null || to.isBlank()) throw new IllegalArgumentException("Missing --to=<收件地址>");
+                    if (!com.smartcloset.mail.MailTestCommand.run(System.getenv(), jdbc, storage, to, System.out)) System.exit(3);
+                }
                 default -> throw new IllegalArgumentException("Unknown --closet-command: " + command);
             }
         } catch (Exception e) {
