@@ -24,6 +24,15 @@ public final class ClosetAccountCli {
         try {
             Map<String, String> options = options(args);
             String command = required(options, "closet-command");
+            if (command.equals("mail-test")) {
+                // Design 2026-11-24 §3.4: one synchronous test mail with the CLOSET_MAIL_* variables; prints SENT or the error kind.
+                // Touches neither the database nor the storage directory, so it also runs next to a live server (docker compose exec).
+                String to = options.get("to");
+                if (to == null || to.isBlank()) for (String arg : args) if (!arg.startsWith("--")) to = arg;
+                if (to == null || to.isBlank()) throw new IllegalArgumentException("Missing --to=<收件地址>");
+                if (!com.smartcloset.mail.MailTestCommand.run(System.getenv(), to, System.out)) System.exit(3);
+                return;
+            }
             Path storage = Path.of(System.getenv().getOrDefault("CLOSET_STORAGE_DIR", "./data")).toAbsolutePath().normalize();
             Files.createDirectories(storage.resolve("db"));
             String url = System.getenv().getOrDefault("CLOSET_DB_URL", "jdbc:h2:file:" + storage.resolve("db/closet"));
@@ -65,13 +74,6 @@ public final class ClosetAccountCli {
                     int garments = jdbc.update("UPDATE garment SET owner_username=? WHERE owner_username IS NULL", name);
                     int segmentations = claimSegmentations(jdbc, storage, name);
                     System.out.printf("Legacy data claimed by %s: %d tasks, %d garments, %d standalone segmentations.%n", name, tasks, garments, segmentations);
-                }
-                case "mail-test" -> {
-                    // Design 2026-11-24 §3.4: one synchronous test mail with the CLOSET_MAIL_* variables; prints SENT or the error kind.
-                    String to = options.get("to");
-                    if (to == null || to.isBlank()) for (String arg : args) if (!arg.startsWith("--")) to = arg;
-                    if (to == null || to.isBlank()) throw new IllegalArgumentException("Missing --to=<收件地址>");
-                    if (!com.smartcloset.mail.MailTestCommand.run(System.getenv(), jdbc, storage, to, System.out)) System.exit(3);
                 }
                 default -> throw new IllegalArgumentException("Unknown --closet-command: " + command);
             }
