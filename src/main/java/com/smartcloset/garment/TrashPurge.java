@@ -102,7 +102,7 @@ public class TrashPurge {
     public Outcome purge(String owner, List<UUID> ids) {
         List<String> targets;
         if (ids == null) {
-            targets = jdbc.queryForList("SELECT id FROM garment WHERE owner_username=? AND closet_status='TRASHED' ORDER BY trashed_at_ms,id LIMIT " + MANUAL_LIMIT, String.class, owner);
+            targets = jdbc.queryForList("SELECT id FROM garment WHERE owner_username=? AND closet_status='TRASHED' ORDER BY trashed_at_ms NULLS FIRST,id LIMIT " + MANUAL_LIMIT, String.class, owner);
         } else {
             if (ids.isEmpty()) return new Outcome(0, 0);
             if (ids.size() > MANUAL_LIMIT) throw ProcessingException.invalid("一次最多彻底删除 " + MANUAL_LIMIT + " 件。");

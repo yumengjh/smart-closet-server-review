@@ -1,5 +1,6 @@
 package com.smartcloset.garment;
 
+import com.smartcloset.persistence.SqlDialect;
 import com.smartcloset.image.ProcessingException;
 import java.time.LocalDate;
 import java.util.Collections;
@@ -63,9 +64,6 @@ public class GarmentHolds {
             case LAUNDRY -> until == null ? day.plusDays(3) : until;
             default -> until;
         };
-        jdbc.update("""
-                MERGE INTO garment_user_mark(garment_id,owner_username,hold_status,hold_until,updated_at_ms)
-                KEY(garment_id) VALUES(?,?,?,?,?)
-                """, key, owner, status.name(), end, System.currentTimeMillis());
+        jdbc.update(SqlDialect.of(jdbc).upsert("garment_user_mark", "garment_id", "garment_id,owner_username,hold_status,hold_until,updated_at_ms"), key, owner, status.name(), end, System.currentTimeMillis());
     }
 }

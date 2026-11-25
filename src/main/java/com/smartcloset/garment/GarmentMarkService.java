@@ -1,5 +1,6 @@
 package com.smartcloset.garment;
 
+import com.smartcloset.persistence.SqlDialect;
 import com.smartcloset.garment.GarmentHolds.Status;
 import com.smartcloset.image.ProcessingException;
 import com.smartcloset.recommend.Intent;
@@ -70,10 +71,8 @@ public class GarmentMarkService {
                     (rs, n) -> "TRASHED".equals(rs.getString(1)) ? rs.getString(2) : rs.getString(1), id.toString(), owner);
             if (states.isEmpty()) throw notFound();
             var next = replacement(body, GarmentRepository.WANTED.equals(states.getFirst()));
-            jdbc.update("""
-                    MERGE INTO garment_user_mark(garment_id,owner_username,tags_json,note,purchase_price_minor,purchase_currency,purchase_date,updated_at_ms)
-                    KEY(garment_id) VALUES(?,?,?,?,?,?,?,?)
-                    """, id.toString(), owner, json.writeValueAsString(next.tags()), next.note(), next.price(), next.currency(), next.date(), next.updatedAt());
+            jdbc.update(SqlDialect.of(jdbc).upsert("garment_user_mark", "garment_id",
+                    "garment_id,owner_username,tags_json,note,purchase_price_minor,purchase_currency,purchase_date,updated_at_ms"), id.toString(), owner, json.writeValueAsString(next.tags()), next.note(), next.price(), next.currency(), next.date(), next.updatedAt());
             return jdbc.queryForObject("SELECT hold_status,hold_until FROM garment_user_mark WHERE garment_id=? AND owner_username=?",
                     (rs, n) -> new Values(next.tags(), next.note(), next.price(), next.currency(), next.date(), next.updatedAt(),
                             rs.getString(1), rs.getObject(2, LocalDate.class)), id.toString(), owner);

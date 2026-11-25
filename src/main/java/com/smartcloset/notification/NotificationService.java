@@ -1,5 +1,6 @@
 package com.smartcloset.notification;
 
+import com.smartcloset.persistence.SqlDialect;
 import java.util.*;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
@@ -27,7 +28,7 @@ public class NotificationService {
         if (dedupeKey != null && exists(owner, dedupeKey)) return false;
         String id = UUID.randomUUID().toString(); long now = System.currentTimeMillis();
         try {
-            db.update("INSERT INTO user_notification(id,owner_username,kind,title,body,href,payload_json,dedupe_key,created_at_ms) VALUES(?,?,?,?,?,?,?,?,?)",
+            SqlDialect.of(db).guardedUpdate(db, "INSERT INTO user_notification(id,owner_username,kind,title,body,href,payload_json,dedupe_key,created_at_ms) VALUES(?,?,?,?,?,?,?,?,?)",
                 id, owner, kind, cut(title, 200), cut(body, 1000), href, payload == null ? null : json.writeValueAsString(payload), dedupeKey, now);
         } catch (DuplicateKeyException e) { return false; }
         // Keep each list short: the oldest read ones beyond KEEP are dropped.

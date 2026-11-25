@@ -1,5 +1,6 @@
 package com.smartcloset.security;
 
+import com.smartcloset.persistence.TestDatabases;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.smartcloset.image.ProcessingException;
@@ -26,15 +27,12 @@ class ResourceLimitsTest {
     final AtomicLong now = new AtomicLong(1_000_000_000L);
 
     @BeforeEach void setup() {
-        data = new com.zaxxer.hikari.HikariDataSource();
-        data.setJdbcUrl("jdbc:h2:mem:limits-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1"); data.setUsername("sa"); data.setPassword("");
-        data.setMaximumPoolSize(4);
-        Flyway.configure().dataSource(data).locations("classpath:db/migration/h2").load().migrate();
+        data = TestDatabases.migrated("limits", 4);
         db = new JdbcTemplate(data); manager = new DataSourceTransactionManager(data);
         for (String name : List.of("alice", "bob"))
             db.update("INSERT INTO closet_user(username,password_hash,role,must_change_password,enabled,created_at_ms) VALUES(?,'x','USER',0,1,0)", name);
     }
-    @AfterEach void cleanup() { db.execute("SHUTDOWN"); data.close(); }
+    @AfterEach void cleanup() { if (!TestDatabases.postgres()) db.execute("SHUTDOWN"); data.close(); }
 
     ResourceLimits limits(Integer garments, DataSize storage, Integer uploads, Integer agentRuns) {
         return new ResourceLimits(db, manager, new ResourceLimitProperties(garments, storage, uploads, null, null, agentRuns), now::get);

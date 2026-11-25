@@ -1,5 +1,6 @@
 package com.smartcloset.garment;
 
+import com.smartcloset.persistence.SqlDialect;
 import com.smartcloset.image.ProcessingException;
 import java.util.*;
 import java.util.regex.Pattern;
@@ -80,11 +81,11 @@ public class ImageStyles {
         var v = db.query("SELECT value_ms FROM app_marker WHERE name=?", (r, n) -> r.getLong(1), CUTOFF);
         if (!v.isEmpty()) return v.getFirst();
         long now = System.currentTimeMillis();
-        db.update("MERGE INTO app_marker(name,value_ms) KEY(name) VALUES(?,?)", CUTOFF, now);
+        db.update(SqlDialect.of(db).upsert("app_marker", "name", "name,value_ms"), CUTOFF, now);
         return now;
     }
     public boolean backfillDone() { return !db.query("SELECT value_ms FROM app_marker WHERE name=?", (r, n) -> r.getLong(1), DONE).isEmpty(); }
-    public void markBackfillDone() { db.update("MERGE INTO app_marker(name,value_ms) KEY(name) VALUES(?,?)", DONE, System.currentTimeMillis()); }
+    public void markBackfillDone() { db.update(SqlDialect.of(db).upsert("app_marker", "name", "name,value_ms"), DONE, System.currentTimeMillis()); }
 
     /** Old garments the zero-call rules cannot resolve (one-off backfill only). */
     public List<Pending> pending(int limit) { return pending(null, limit); }
@@ -105,7 +106,7 @@ public class ImageStyles {
     public void saveModel(Pending p, Style style, String evidence) {
         // Never overwrite a user's own choice.
         if (db.queryForObject("SELECT COUNT(*) FROM garment_image_style WHERE garment_id=? AND source='USER'", Integer.class, p.garmentId()) > 0) return;
-        db.update("MERGE INTO garment_image_style(garment_id,owner_username,display_asset_id,style,source,evidence,updated_at_ms) KEY(garment_id) VALUES(?,?,?,?,'MODEL',?,?)",
+        db.update(SqlDialect.of(db).upsert("garment_image_style", "garment_id", "garment_id,owner_username,display_asset_id,style,source,evidence,updated_at_ms", "?,?,?,?,'MODEL',?,?"),
             p.garmentId(), p.owner(), p.displayAssetId(), style.name(), evidence == null ? null : evidence.substring(0, Math.min(300, evidence.length())), System.currentTimeMillis());
     }
 
@@ -114,7 +115,7 @@ public class ImageStyles {
         if (style == null) throw ProcessingException.invalid("图片风格只能是 PHOTO、ILLUSTRATION、SKETCH 或 OTHER。");
         var asset = db.query("SELECT display_asset_id FROM garment WHERE id=? AND owner_username=?", (r, n) -> r.getString(1), garmentId, owner);
         if (asset.isEmpty()) throw new ProcessingException(HttpStatus.NOT_FOUND, "GARMENT_NOT_FOUND", "没有找到该衣物。");
-        db.update("MERGE INTO garment_image_style(garment_id,owner_username,display_asset_id,style,source,evidence,updated_at_ms) KEY(garment_id) VALUES(?,?,?,?,'USER',?,?)",
+        db.update(SqlDialect.of(db).upsert("garment_image_style", "garment_id", "garment_id,owner_username,display_asset_id,style,source,evidence,updated_at_ms", "?,?,?,?,'USER',?,?"),
             garmentId, owner, asset.getFirst(), style.name(), "你手动设置", System.currentTimeMillis());
         return new Entry(garmentId, style, "USER", "你手动设置");
     }

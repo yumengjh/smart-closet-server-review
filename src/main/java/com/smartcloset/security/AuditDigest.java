@@ -1,5 +1,6 @@
 package com.smartcloset.security;
 
+import com.smartcloset.persistence.SqlDialect;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDate;
@@ -55,7 +56,7 @@ public class AuditDigest {
             var rows = rowsHash(day);
             String digest = chain(prev, day, rows.count(), rows.hash());
             try {
-                jdbc.update("INSERT INTO audit_digest(digest_day,event_count,rows_sha256,prev_sha256,sha256,sealed_at_ms) VALUES(?,?,?,?,?,?)",
+                SqlDialect.of(jdbc).guardedUpdate(jdbc, "INSERT INTO audit_digest(digest_day,event_count,rows_sha256,prev_sha256,sha256,sealed_at_ms) VALUES(?,?,?,?,?,?)",
                         java.sql.Date.valueOf(day), rows.count(), rows.hash(), prev, digest, System.currentTimeMillis());
             } catch (DuplicateKeyException e) { return written; }
             if (rows.count() > 0) log.info("audit digest day={} events={} sha256={}", day, rows.count(), digest);

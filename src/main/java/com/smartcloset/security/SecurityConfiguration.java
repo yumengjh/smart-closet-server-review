@@ -142,6 +142,9 @@ public class SecurityConfiguration {
                     .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/register").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/auth/registration").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/auth/portable-login").permitAll()
+                    // Email codes and password reset (design 2026-11-24 §4.4): signed-out visitors, CSRF still applies; 404 while mail is off.
+                    .requestMatchers(HttpMethod.GET, "/api/auth/email-code/challenge").permitAll()
+                    .requestMatchers(HttpMethod.POST, "/api/auth/email-code", "/api/auth/password-reset").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/health", "/api/app/analytics").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/t").permitAll()
                     // Feedback (design 2026-11-23): signed-out visitors may send it, CSRF still applies; the controller decides who sent it.

@@ -1,5 +1,6 @@
 package com.smartcloset.agent;
 
+import com.smartcloset.persistence.SqlDialect;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -117,7 +118,7 @@ public class AgentTraceService {
     public void linkBoard(String session,String board,String request) {
         // Board traces are keyed by UUID (boardEvent rejects anything else); migrated drafts such as "legacy:<uuid>" are simply not traced.
         if(!isUuid(board))return;
-        db.update("MERGE INTO agent_trace_board(session_id,board_id,request_id) KEY(session_id,board_id,request_id) VALUES(?,?,?)",session,board,request);
+        db.update(SqlDialect.of(db).upsert("agent_trace_board", "session_id,board_id,request_id", "session_id,board_id,request_id"),session,board,request);
     }
     private static boolean isUuid(String value){try{return value!=null&&UUID.fromString(value).toString().equalsIgnoreCase(value);}catch(IllegalArgumentException e){return false;}}
     public Object boardEvent(String owner,String session,JsonNode input) {
