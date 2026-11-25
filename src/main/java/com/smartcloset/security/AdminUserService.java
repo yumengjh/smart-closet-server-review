@@ -16,7 +16,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AdminUserService {
     public record Summary(String username, String displayName, String role, boolean enabled, boolean mustChangePassword, String registeredVia,
-            long createdAtMs, Long lastLoginAtMs, Long deactivatedAtMs, int garmentCount) {}
+            long createdAtMs, Long lastLoginAtMs, Long deactivatedAtMs, int garmentCount,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String emailMasked) {}
     public record Page(List<Summary> items, long total, int page, int size) {}
     public record Credential(String username, String temporaryPassword) {}
     public record Reset(String username, String temporaryPassword, int revokedSessions) {}
@@ -27,8 +28,9 @@ public class AdminUserService {
     private final ClosetAccountService accounts;
     private final QuotaPolicy quotas;
     private final AccountEvents events;
-    public AdminUserService(JdbcTemplate jdbc, ClosetAccountService accounts, QuotaPolicy quotas, AccountEvents events) {
-        this.jdbc = jdbc; this.accounts = accounts; this.quotas = quotas; this.events = events;
+    private final com.smartcloset.mail.MailService mail;
+    public AdminUserService(JdbcTemplate jdbc, ClosetAccountService accounts, QuotaPolicy quotas, AccountEvents events, com.smartcloset.mail.MailService mail) {
+        this.jdbc = jdbc; this.accounts = accounts; this.quotas = quotas; this.events = events; this.mail = mail;
     }
 
     /** {@code q} matches username or display name. */
@@ -43,13 +45,17 @@ public class AdminUserService {
         if ("ADMIN".equals(role) || "USER".equals(role)) { where.append(" AND role=?"); args.add(role); }
         long total = jdbc.queryForObject("SELECT COUNT(*) FROM closet_user" + where, Long.class, args.toArray());
         var pageArgs = new ArrayList<>(args); pageArgs.add(size); pageArgs.add((long) (page - 1) * size);
-        var rows = jdbc.query("SELECT username,display_name,role,enabled,must_change_password,registered_via,created_at_ms,last_login_at_ms,deactivated_at_ms FROM closet_user"
+        // Design 2026-11-24 §4.5: the masked address appears only while mail is available; null is left out, so nothing changes with mail off.
+        boolean showEmail = mail.available();
+        var rows = jdbc.query("SELECT username,display_name,role,enabled,must_change_password,registered_via,created_at_ms,last_login_at_ms,deactivated_at_ms"
+                + (showEmail ? ",email" : "") + " FROM closet_user"
                 + where + " ORDER BY created_at_ms DESC, username LIMIT ? OFFSET ?",
                 (r, n) -> new Summary(r.getString(1), r.getString(2), r.getString(3), r.getInt(4) != 0, r.getInt(5) != 0, r.getString(6), r.getLong(7),
-                        r.getObject(8, Long.class), r.getObject(9, Long.class), 0), pageArgs.toArray());
+                        r.getObject(8, Long.class), r.getObject(9, Long.class), 0,
+                        showEmail ? com.smartcloset.mail.MailService.mask(r.getString(10)) : null), pageArgs.toArray());
         var garments = garmentCounts(rows.stream().map(Summary::username).toList());
         var items = rows.stream().map(s -> new Summary(s.username(), s.displayName(), s.role(), s.enabled(), s.mustChangePassword(), s.registeredVia(),
-                s.createdAtMs(), s.lastLoginAtMs(), s.deactivatedAtMs(), garments.getOrDefault(s.username(), 0))).toList();
+                s.createdAtMs(), s.lastLoginAtMs(), s.deactivatedAtMs(), garments.getOrDefault(s.username(), 0), s.emailMasked())).toList();
         return new Page(items, total, page, size);
     }
 
