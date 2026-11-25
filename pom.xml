@@ -13,6 +13,8 @@
     <javacpp.version>1.5.14</javacpp.version>
     <native.platform>linux-x86_64</native.platform>
     <mybatis-plus.version>3.5.17</mybatis-plus.version>
+    <!-- H2 #4291 / #4302: CHECK ... IN can keep a retired JDBC connection in 2.4.240. -->
+    <h2.version>2.5.252</h2.version>
     <!-- #165: Jackson 3.1.5 数字正则二次回溯（GHSA-p6pp-m3f8-5c89），升级到 3.1.8；Boot 自带版本更高后可删除此行。 -->
     <jackson-bom.version>3.1.8</jackson-bom.version>
     <!-- #138: OSV runtime SBOM matched four Tomcat 11.0.24 advisories; 11.0.25 fixes them. -->
