@@ -24,6 +24,15 @@ public final class ClosetAccountCli {
         try {
             Map<String, String> options = options(args);
             String command = required(options, "closet-command");
+            if (command.equals("mail-test")) {
+                // Design 2026-11-24 §3.4: one synchronous test mail with the CLOSET_MAIL_* variables; prints SENT or the error kind.
+                // Touches neither the database nor the storage directory, so it also runs next to a live server (docker compose exec).
+                String to = options.get("to");
+                if (to == null || to.isBlank()) for (String arg : args) if (!arg.startsWith("--")) to = arg;
+                if (to == null || to.isBlank()) throw new IllegalArgumentException("Missing --to=<收件地址>");
+                if (!com.smartcloset.mail.MailTestCommand.run(System.getenv(), to, System.out)) System.exit(3);
+                return;
+            }
             Path storage = Path.of(System.getenv().getOrDefault("CLOSET_STORAGE_DIR", "./data")).toAbsolutePath().normalize();
             Files.createDirectories(storage.resolve("db"));
             String url = System.getenv().getOrDefault("CLOSET_DB_URL", "jdbc:h2:file:" + storage.resolve("db/closet"));
