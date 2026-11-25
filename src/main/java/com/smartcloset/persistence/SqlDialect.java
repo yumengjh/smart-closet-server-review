@@ -3,8 +3,11 @@ package com.smartcloset.persistence;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Savepoint;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.function.Supplier;
@@ -14,6 +17,7 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.util.LinkedCaseInsensitiveMap;
 
 /**
  * The few statements that H2 and PostgreSQL spell differently (docs/design/2026-11-24-PostgreSQL支持与数据迁移设计.md 3.3).
@@ -131,6 +135,22 @@ public final class SqlDialect {
 
     /** {@link #guarded(DataSource, Supplier)} for an update; returns the affected row count. */
     public int guardedUpdate(JdbcTemplate db, String sql, Object... args) { return guarded(db, () -> db.update(sql, args)); }
+
+    /**
+     * Rows of queryForList that leave the server as they are (JSON, assistant tool output) keep H2's upper-case column
+     * labels on PostgreSQL too, which folds unquoted labels to lower case. On H2 the rows come back unchanged.
+     */
+    public static List<Map<String, Object>> upperKeys(List<Map<String, Object>> rows) {
+        boolean upper = rows.stream().allMatch(r -> r.keySet().stream().allMatch(k -> k.equals(k.toUpperCase(Locale.ROOT))));
+        if (upper) return rows;
+        var out = new ArrayList<Map<String, Object>>(rows.size());
+        for (var row : rows) {
+            var copy = new LinkedCaseInsensitiveMap<Object>(row.size(), Locale.ROOT);
+            row.forEach((k, v) -> copy.put(k.toUpperCase(Locale.ROOT), v));
+            out.add(copy);
+        }
+        return out;
+    }
 
     private static String[] split(String list) {
         return Arrays.stream(list.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toArray(String[]::new);
