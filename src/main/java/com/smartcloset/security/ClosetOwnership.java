@@ -1,5 +1,6 @@
 package com.smartcloset.security;
 
+import com.smartcloset.persistence.SqlDialect;
 import com.smartcloset.image.ProcessingException;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -36,7 +37,7 @@ public class ClosetOwnership {
         if (id == null || jdbc.queryForObject("SELECT COUNT(*) FROM standalone_segmentation_owner WHERE segmentation_id=? AND owner_username=?", Integer.class, id.toString(), ClosetIdentity.username()) != 1) throw hidden();
     }
     public void registerSegmentation(UUID id) {
-        jdbc.update("MERGE INTO standalone_segmentation_owner(segmentation_id,owner_username,created_at_ms) KEY(segmentation_id) VALUES(?,?,?)",
+        jdbc.update(SqlDialect.of(jdbc).upsert("standalone_segmentation_owner", "segmentation_id", "segmentation_id,owner_username,created_at_ms"),
                 id.toString(), ClosetIdentity.username(), System.currentTimeMillis());
     }
     public boolean administrator(UUID id) {

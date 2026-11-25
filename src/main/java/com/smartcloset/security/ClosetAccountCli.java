@@ -1,5 +1,6 @@
 package com.smartcloset.security;
 
+import com.smartcloset.persistence.SqlDialect;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -38,7 +39,7 @@ public final class ClosetAccountCli {
             String url = System.getenv().getOrDefault("CLOSET_DB_URL", "jdbc:h2:file:" + storage.resolve("db/closet"));
             String username = System.getenv().getOrDefault("CLOSET_DB_USER", "sa");
             String password = System.getenv().getOrDefault("CLOSET_DB_PASSWORD", "");
-            Flyway.configure().dataSource(url, username, password).locations("classpath:db/migration/h2").callbacks(new com.smartcloset.processing.ProcessingMigrationBackup(storage)).load().migrate();
+            Flyway.configure().dataSource(url, username, password).locations(SqlDialect.forUrl(url).location(SqlDialect.LOCATION)).callbacks(new com.smartcloset.processing.ProcessingMigrationBackup(storage)).load().migrate();
             var source = new DriverManagerDataSource(url, username, password);
             var jdbc = new JdbcTemplate(source);
             var encoder = new BCryptPasswordEncoder(12);
@@ -92,7 +93,7 @@ public final class ClosetAccountCli {
                 if (!Files.isRegularFile(entry.resolve("result.json"))) continue;
                 try {
                     String id = UUID.fromString(entry.getFileName().toString()).toString();
-                    jdbc.update("MERGE INTO standalone_segmentation_owner(segmentation_id,owner_username,created_at_ms) KEY(segmentation_id) VALUES(?,?,?)",
+                    jdbc.update(SqlDialect.of(jdbc).upsert("standalone_segmentation_owner", "segmentation_id", "segmentation_id,owner_username,created_at_ms"),
                             id, username, System.currentTimeMillis());
                     claimed++;
                 } catch (IllegalArgumentException ignored) { }

@@ -1,5 +1,6 @@
 package com.smartcloset.security;
 
+import com.smartcloset.persistence.SqlDialect;
 import com.smartcloset.agent.AgentProperties;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -74,7 +75,7 @@ public class QuotaPolicy {
         for (Integer value : new Integer[]{overrides.imageDailyLimit(), overrides.agentDailyLimit()})
             if (value != null && (value < 0 || value > 1000)) throw new IllegalArgumentException("额度需在 0 到 1000 之间。");
         // Upsert only the two message limits: the row may also carry the assistant token-budget override, which this call must not touch.
-        jdbc.update("MERGE INTO closet_user_quota(owner_username,image_daily_limit,agent_daily_limit,updated_at_ms) KEY(owner_username) VALUES(?,?,?,?)",
+        jdbc.update(SqlDialect.of(jdbc).upsert("closet_user_quota", "owner_username", "owner_username,image_daily_limit,agent_daily_limit,updated_at_ms"),
                 owner, overrides.imageDailyLimit(), overrides.agentDailyLimit(), System.currentTimeMillis());
         jdbc.update("DELETE FROM closet_user_quota WHERE owner_username=? AND image_daily_limit IS NULL AND agent_daily_limit IS NULL AND agent_token_daily_limit IS NULL", owner);
     }
