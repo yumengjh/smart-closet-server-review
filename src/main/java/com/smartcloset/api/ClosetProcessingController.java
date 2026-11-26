@@ -21,10 +21,10 @@ public class ClosetProcessingController {
                                 String generationProvider, String generationModel, String recognitionProvider, String recognitionModel,
                                 TransparencyService.Policy transparencyPolicy) {}
     private final WorkflowService workflows;
-    private final GenerationProperties generation;
+    private final GenerationService generation;
     private final RecognitionProperties recognition;
     private final ClosetOwnership ownership;
-    public ClosetProcessingController(WorkflowService workflows, GenerationProperties generation,
+    public ClosetProcessingController(WorkflowService workflows, GenerationService generation,
             RecognitionProperties recognition, ClosetOwnership ownership) {
         this.workflows = workflows; this.generation = generation; this.recognition = recognition;
         this.ownership = ownership;
@@ -52,11 +52,12 @@ public class ClosetProcessingController {
             case "识别并整理" -> {
                 steps.add(Step.recognize(new Recognition.Request(options.recognitionProvider(), options.recognitionModel())));
                 if (Boolean.TRUE.equals(options.precut())) steps.add(new Step(Type.SEGMENT, null, null, SegmentationEngine.Method.U2NET));
+                // The first choice is the image capability's effective model (design 模型调配 第六节).
                 var provider = options.generationProvider() == null || options.generationProvider().isBlank()
-                        ? generation.providers().entrySet().stream().filter(e -> e.getValue().configured()).sorted(Map.Entry.comparingByKey()).findFirst().orElse(null)
-                        : generation.providers().entrySet().stream().filter(e -> e.getKey().equals(options.generationProvider()) && e.getValue().configured()).findFirst().orElse(null);
+                        ? generation.providers().stream().filter(GenerationService.ProviderInfo::configured).findFirst().orElse(null)
+                        : generation.providers().stream().filter(p -> p.id().equals(options.generationProvider()) && p.configured()).findFirst().orElse(null);
                 if (provider == null) throw new com.smartcloset.image.ProcessingException(HttpStatus.SERVICE_UNAVAILABLE, "PROVIDER_NOT_CONFIGURED", "管理员尚未配置图片整理服务商。" );
-                var request = new GenerationService.Request(provider.getKey(), options.generationModel() == null ? provider.getValue().defaultModel() : options.generationModel(),
+                var request = new GenerationService.Request(provider.id(), options.generationModel() == null ? provider.defaultModel() : options.generationModel(),
                         Boolean.FALSE.equals(options.restage()) ? ClosetPrompts.FAITHFUL : ClosetPrompts.RESTAGE, Map.of());
                 steps.add(new Step(Type.GENERATE, Mode.IMAGE_TO_IMAGE, request, null));
                 if (!Boolean.FALSE.equals(options.postcut())) {
@@ -86,9 +87,9 @@ public class ClosetProcessingController {
         ownership.garment(id); ownership.workflowIfPresent(key);
         var garments = new ArrayList<Step>();
         if (options != null && Boolean.TRUE.equals(options.precut())) garments.add(new Step(Type.SEGMENT, null, null, SegmentationEngine.Method.U2NET));
-        var provider = generation.providers().entrySet().stream().filter(e -> e.getValue().configured()).sorted(Map.Entry.comparingByKey()).findFirst()
+        var provider = generation.providers().stream().filter(GenerationService.ProviderInfo::configured).findFirst()
                 .orElseThrow(() -> new com.smartcloset.image.ProcessingException(HttpStatus.SERVICE_UNAVAILABLE, "PROVIDER_NOT_CONFIGURED", "管理员尚未配置图片整理服务商。"));
-        var request = new GenerationService.Request(provider.getKey(), provider.getValue().defaultModel(),
+        var request = new GenerationService.Request(provider.id(), provider.defaultModel(),
                 options != null && Boolean.FALSE.equals(options.restage()) ? ClosetPrompts.FAITHFUL : ClosetPrompts.RESTAGE, Map.of());
         garments.add(new Step(Type.GENERATE, Mode.IMAGE_TO_IMAGE, request, null));
         if (options == null || !Boolean.FALSE.equals(options.postcut())) {

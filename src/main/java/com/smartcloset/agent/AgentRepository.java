@@ -157,9 +157,21 @@ public class AgentRepository {
         var used=db.query("SELECT used FROM agent_daily_quota WHERE owner_username=? AND quota_date=?",(r,n)->r.getInt(1),owner,java.sql.Date.valueOf(day));
         return Map.of("limit",quotas.agentDailyLimit(owner),"used",used.isEmpty()?0:used.getFirst(),"resetAt",day.plusDays(1).atStartOfDay(ZoneId.of("Asia/Shanghai")).toInstant().toString());
     }
-    public String preference(String owner) {
-        return db.query("SELECT model FROM agent_preference WHERE owner_username=?",(r,n)->r.getString(1),owner).stream().findFirst().orElse(config.defaultModel());
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private com.smartcloset.models.ModelRegistry models;
+    /** The chat capability's effective model (design 模型调配), or the configured default when routing is unavailable. */
+    public String defaultModel() {
+        String routed=models==null?null:models.defaultChatModel();
+        return routed==null?config.defaultModel():routed;
     }
+    /** The saved personal model while it is still open; a model the administrator closed falls back to the default. */
+    public String preference(String owner) {
+        var saved=db.query("SELECT model FROM agent_preference WHERE owner_username=?",(r,n)->r.getString(1),owner).stream().findFirst();
+        return saved.filter(this::open).orElse(defaultModel());
+    }
+    public List<String> openModels() {
+        return models==null?config.allowedModels():models.chatModels().stream().map(com.smartcloset.models.ModelEntry::model).toList();
+    }
+    public boolean open(String model) { return model!=null&&openModels().contains(model); }
     public void preference(String owner,String model) {
         checkModel(model); if(model==null)throw invalid("请选择模型。");
         tx.executeWithoutResult(t->{db.queryForObject("SELECT username FROM closet_user WHERE username=? FOR UPDATE",String.class,owner);db.update(SqlDialect.of(db).upsert("agent_preference", "owner_username", "owner_username,model"),owner,model);});
@@ -172,7 +184,7 @@ public class AgentRepository {
         tx.executeWithoutResult(t->{db.queryForObject("SELECT username FROM closet_user WHERE username=? FOR UPDATE",String.class,owner);db.update(SqlDialect.of(db).upsert("agent_preference", "owner_username", "owner_username,model,avatar_mode"),owner,preference(owner),mode);});
     }
     public void checkModel(String model) {
-        if(model!=null && !config.allowedModels().contains(model))throw invalid("该模型未由后端开放。");
+        if(model!=null && !open(model))throw invalid("该模型未由后端开放。");
     }
     public List<Memory> memories(String owner) {
         return db.query("SELECT * FROM agent_memory WHERE owner_username=? ORDER BY updated_at DESC LIMIT 100",(r,n)->new Memory(r.getString("id"),r.getString("content"),r.getString("category"),r.getLong("created_at"),r.getLong("updated_at")),owner);

@@ -9,6 +9,7 @@ export const failureMessages = {
   TIMEOUT: '模型或工具请求超时或已取消。',
   SCHEMA_ERROR: '工具参数未通过校验。',
   PROVIDER_ERROR: '模型服务请求失败。',
+  PROVIDER_UNAVAILABLE: '模型服务暂时不可用，请稍后再试。',
   NETWORK_ERROR: '模型或工具连接失败。',
   RUNTIME_ERROR: '模型或工具请求未完成。',
 } as const
@@ -20,7 +21,8 @@ export function runtimeFailure(error: unknown): RuntimeFailure {
   const e = error as { name?: string; status?: number; code?: string; cause?: { code?: string } }
   if (['AbortError', 'TimeoutError'].includes(e?.name || '')) return new RuntimeFailure('TIMEOUT')
   if (['ZodError', 'ToolInputParsingException'].includes(e?.name || '')) return new RuntimeFailure('SCHEMA_ERROR')
-  if (typeof e?.status === 'number') return new RuntimeFailure('PROVIDER_ERROR')
+  // Statuses that mean the upstream is unavailable feed the server's model health (design 模型调配 第六节); others stay PROVIDER_ERROR.
+  if (typeof e?.status === 'number') return new RuntimeFailure([401, 403, 408, 429, 500, 502, 503, 504, 529].includes(e.status) ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_ERROR')
   if (['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'UND_ERR_SOCKET'].includes(e?.code || e?.cause?.code || '')) return new RuntimeFailure('NETWORK_ERROR')
   return new RuntimeFailure('RUNTIME_ERROR')
 }
