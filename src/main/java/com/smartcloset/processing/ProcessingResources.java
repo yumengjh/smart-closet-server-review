@@ -10,13 +10,14 @@ import org.springframework.http.HttpStatus;
 @Service
 public class ProcessingResources {
     private final ProcessingStore store;
-    @org.springframework.beans.factory.annotation.Autowired private com.smartcloset.generation.GenerationProperties providers;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private com.smartcloset.models.ModelRegistry providers;
     private record Context(String token,String account,String attempt){}
     private final Map<String,Long> cooldowns=new HashMap<>();
     private final Map<String,Long> assistantWaiting=new HashMap<>();
     private final ThreadLocal<Context> current=new ThreadLocal<>();
     public ProcessingResources(ProcessingStore store){this.store=store;}
-    private String canonical(String id){if(providers==null)return id;var p=providers.providers().get(id);return p==null||p.apiKey()==null||p.apiKey().isBlank()?id:"credential:"+com.smartcloset.workflow.WorkflowFiles.hash(p.apiKey().getBytes(java.nio.charset.StandardCharsets.UTF_8)).substring(0,24);}
+    // Providers sharing one key share one concurrency gate, whichever capability or platform entry calls them.
+    private String canonical(String id){if(providers==null)return id;var p=providers.provider(id).orElse(null);return p==null||p.apiKey()==null||p.apiKey().isBlank()?id:"credential:"+com.smartcloset.workflow.WorkflowFiles.hash(p.apiKey().getBytes(java.nio.charset.StandardCharsets.UTF_8)).substring(0,24);}
     public synchronized String acquire(String account,String purpose,String binding,long deadline){account=canonical(account);
         long now=System.currentTimeMillis();if(cooldowns.getOrDefault(account,0L)>now||store.db().queryForObject("SELECT COUNT(*) FROM resource_permit WHERE account_id=? AND status='COOLDOWN' AND deadline_ms>?",Integer.class,account,now)>0)return null;store.db().update("UPDATE resource_permit SET status='FINISHED' WHERE status IN ('GRANTED','DISPATCHED','UNKNOWN') AND deadline_ms<?",now);
         var old=store.db().query("SELECT token,status FROM resource_permit WHERE binding=?",(r,n)->List.of(r.getString(1),r.getString(2)),binding);

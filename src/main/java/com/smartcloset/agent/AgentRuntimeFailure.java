@@ -18,6 +18,7 @@ final class AgentRuntimeFailure extends IOException {
         Map.entry("TIMEOUT","模型或工具请求超时或已取消。"),
         Map.entry("SCHEMA_ERROR","工具参数未通过校验。"),
         Map.entry("PROVIDER_ERROR","模型服务请求失败。"),
+        Map.entry("PROVIDER_UNAVAILABLE","模型服务暂时不可用，请稍后再试。"),
         Map.entry("NETWORK_ERROR","模型或工具连接失败。"),
         Map.entry("RUNTIME_ERROR","模型或工具请求未完成。"));
     /** What the user is told (Issue #120): one actionable sentence per class and a hint the page turns into a button or advice. */
@@ -28,6 +29,7 @@ final class AgentRuntimeFailure extends IOException {
         Map.entry("SCHEMA_ERROR",new String[]{"助手这次生成的操作参数有误，没有执行，请换种说法再试一次。","RETRY"}),
         Map.entry("TIMEOUT",new String[]{"模型响应超时，请稍后再试；本次不计次。","LATER"}),
         Map.entry("PROVIDER_ERROR",new String[]{"模型服务暂时繁忙或不可用，请稍后再试；本次不计次。","LATER"}),
+        Map.entry("PROVIDER_UNAVAILABLE",new String[]{"模型服务暂时繁忙或不可用，请稍后再试；本次不计次。","LATER"}),
         Map.entry("NETWORK_ERROR",new String[]{"与模型服务的连接中断，请稍后再试；本次不计次。","LATER"}),
         Map.entry("GLOBAL_MODEL_BUDGET_EXCEEDED",new String[]{"全站今日模型调用额度已用完，请明天再试。","NONE"}),
         Map.entry("PERMIT_FAILED",new String[]{"模型资源暂时繁忙，请稍后再试；本次不计次。","LATER"}));
