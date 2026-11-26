@@ -57,7 +57,7 @@ class WorkflowServiceTest {
             GenerationService.Request r = i.getArgument(0);
             return new GenerationService.Prepared(r.provider(), r.model(), r.prompt(), r.parameters(), GenerationProperties.Protocol.OPENAI_IMAGES);
         });
-        when(generation.revision(any())).thenReturn("test-revision");
+        when(generation.revision(any())).thenReturn("test-revision");when(generation.revision(any(),any())).thenReturn("test-revision");
     }
     @AfterEach void stopRestarted() { if(restartedDispatcher!=null)restartedDispatcher.close();if (restarted != null) restarted.close(); }
     Request request() { return new Request(0d, null, null, List.of(new Step(Type.GENERATE,Mode.TEXT_TO_IMAGE,

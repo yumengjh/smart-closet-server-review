@@ -89,7 +89,7 @@ class RecognitionWorkflowTest {
         responseCode=200;assessment="READY";color="蓝色";finish="stop";worn=false;entered=null;release=null;
         when(generation.prepare(any())).thenAnswer(i->{GenerationService.Request r=i.getArgument(0);return new GenerationService.Prepared(r.provider(),r.model(),r.prompt(),Map.of(),GenerationProperties.Protocol.OPENAI_IMAGES);});
         when(generation.frozen(any(),any())).thenAnswer(i->{GenerationService.Request r=i.getArgument(0);return new GenerationService.Prepared(r.provider(),r.model(),r.prompt(),Map.of(),GenerationProperties.Protocol.OPENAI_IMAGES);});
-        when(generation.revision(any())).thenReturn("test");
+        when(generation.revision(any())).thenReturn("test");when(generation.revision(any(),any())).thenReturn("test");
         when(generation.generate(any(),any())).thenReturn(new GenerationService.Output(image(Color.RED),"test","image",GenerationProperties.Protocol.OPENAI_IMAGES,null));
     }
     @AfterAll static void stop(){upstream.stop(0);}
