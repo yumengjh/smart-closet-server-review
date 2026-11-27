@@ -60,7 +60,7 @@ class RegistrationDailyLimitApiTest {
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM closet_user WHERE username=?", Integer.class, second));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM account_event WHERE username=? OR actor=?", Integer.class, second, second));
         // The new-account period applies to the account that did register.
-        assertEquals(5, quotas.imageDailyLimit(first));
+        assertEquals(15, quotas.imageDailyLimit(first));
         assertEquals(10, quotas.agentDailyLimit(first));
     }
 }

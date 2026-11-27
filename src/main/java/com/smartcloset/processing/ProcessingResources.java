@@ -32,11 +32,21 @@ public class ProcessingResources {
         String token=UUID.randomUUID().toString();store.db().update("INSERT INTO resource_permit(token,account_id,purpose,binding,status,deadline_ms,heartbeat_ms,created_at_ms) VALUES(?,?,?,?,'GRANTED',?,?,?)",token,account,purpose,binding,deadline,now,now);return token;
     }
     public void bind(String token,String account,String attempt){current.set(new Context(token,account,attempt));}
+    /**
+     * Resending to another provider in the same task (design 上游多路冗余 第六节): the previous permit is finished as not
+     * executed and a permit for the new account is taken without waiting. Returns false when the new account has no free slot,
+     * so the caller tries another member. Outside a bound task there is nothing to move.
+     */
+    public boolean rebind(String account){var c=current.get();if(c==null||Objects.equals(canonical(c.account()),canonical(account)))return true;
+        String token=acquire(account,"BACKGROUND","resend:"+c.attempt()+":"+UUID.randomUUID(),System.currentTimeMillis()+610000);
+        if(token==null)return false;finish(c.token(),false);current.set(new Context(token,account,c.attempt()));return true;}
+    /** The permit token of the bound task (it changes when a resend moves to another account). */
+    public String boundToken(){var c=current.get();return c==null?null:c.token();}
     public void clear(){current.remove();}
     public void dispatch(String token){store.db().update("UPDATE resource_permit SET status='DISPATCHED',heartbeat_ms=?,dispatched_at_ms=? WHERE token=? AND status='GRANTED'",System.currentTimeMillis(),System.currentTimeMillis(),token);}
     /** Issue #161: permits that were granted but not yet used to call the model are given back; a dispatched call is not touched. */
     public int cancelUndispatched(String bindingPrefix){return store.db().update("UPDATE resource_permit SET status='FINISHED' WHERE binding LIKE ? AND status='GRANTED'",bindingPrefix+"%");}
-    public void backoff(String token,long millis){if(token!=null)store.db().update("UPDATE resource_permit SET status='COOLDOWN',deadline_ms=? WHERE token=?",System.currentTimeMillis()+Math.max(1000,millis),token);}
+    public void backoff(String token,long millis){if(token!=null)store.db().update("UPDATE resource_permit SET status='COOLDOWN',deadline_ms=? WHERE token=? AND status IN ('GRANTED','DISPATCHED')",System.currentTimeMillis()+Math.max(1000,millis),token);}
     public void heartbeat(String token){store.db().update("UPDATE resource_permit SET heartbeat_ms=? WHERE token=? AND status IN ('GRANTED','DISPATCHED')",System.currentTimeMillis(),token);}
     public void finish(String token,boolean unknown){if(token!=null)store.db().update("UPDATE resource_permit SET status=? WHERE token=? AND status IN ('GRANTED','DISPATCHED')",unknown?"UNKNOWN":"FINISHED",token);}
     public void usage(Object usage){var c=current.get();if(c!=null)store.usage(c.attempt(),usage);}

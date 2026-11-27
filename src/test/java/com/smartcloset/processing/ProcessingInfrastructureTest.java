@@ -75,6 +75,20 @@ class ProcessingInfrastructureTest {
   var restarted=new ProcessingResources(store);assertNull(restarted.acquire(account,"BACKGROUND",UUID.randomUUID().toString(),System.currentTimeMillis()+10000));
   store.db().update("UPDATE resource_permit SET deadline_ms=0 WHERE token=?",token);assertNotNull(restarted.acquire(account,"BACKGROUND",UUID.randomUUID().toString(),System.currentTimeMillis()+10000));
  }
+ @Test void backoffAfterAResendCoolsTheBoundAccountAndNeverRevivesTheFinishedOne(){
+  String a="resend-a-"+UUID.randomUUID(),b="resend-b-"+UUID.randomUUID();
+  String ta=resources.acquire(a,"BACKGROUND",UUID.randomUUID().toString(),System.currentTimeMillis()+10000);assertNotNull(ta);
+  resources.bind(ta,a,"attempt-"+UUID.randomUUID());resources.dispatch(ta);
+  try{
+   assertTrue(resources.rebind(b));String tb=resources.boundToken();assertNotEquals(ta,tb);
+   resources.backoff(ta,5000);
+   assertEquals("FINISHED",store.db().queryForObject("SELECT status FROM resource_permit WHERE token=?",String.class,ta),"a finished permit is not put back into cooldown");
+   resources.backoff(tb,5000);
+   assertEquals("COOLDOWN",store.db().queryForObject("SELECT status FROM resource_permit WHERE token=?",String.class,tb));
+   assertNotNull(resources.acquire(a,"BACKGROUND",UUID.randomUUID().toString(),System.currentTimeMillis()+10000),"the healthy account A stays usable");
+   assertNull(resources.acquire(b,"BACKGROUND",UUID.randomUUID().toString(),System.currentTimeMillis()+10000),"B is cooling down");
+  }finally{resources.clear();}
+ }
  @Test void waitingQuotaTaskResumesImmediatelyOnlyFromWaitingState(){
   var t=task(user());store.claim(t);store.defer(t,"WAITING_QUOTA",store.tomorrow(),"等待次日识别额度");
   assertTrue(store.resume(t.id()));var resumed=store.get(t.id());assertEquals("QUEUED",resumed.status());assertTrue(resumed.nextRunAt()<=System.currentTimeMillis());assertFalse(store.resume(t.id()));
