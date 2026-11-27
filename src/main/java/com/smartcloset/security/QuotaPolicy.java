@@ -11,7 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** Single source of per-account daily limits; per-user overrides live in closet_user_quota. */
 @Component
 public class QuotaPolicy {
-    public static final int DEFAULT_IMAGE_DAILY_LIMIT = 20;
+    public static final int DEFAULT_IMAGE_DAILY_LIMIT = 60; // quota units (设计 上游多路冗余 第九节): 标准一张 1，高质量一张 3
     public static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     public record Item(int limit, int used, boolean overridden) {}
     public record Snapshot(Item image, Item agent, long resetAtMs) {}
@@ -33,7 +33,7 @@ public class QuotaPolicy {
     @org.springframework.beans.factory.annotation.Autowired
     public QuotaPolicy(JdbcTemplate jdbc, AgentProperties agent,
             @org.springframework.beans.factory.annotation.Value("${closet.account.new-account.hours:0}") int newAccountHours,
-            @org.springframework.beans.factory.annotation.Value("${closet.account.new-account.image-daily-limit:5}") int newAccountImageLimit,
+            @org.springframework.beans.factory.annotation.Value("${closet.account.new-account.image-daily-limit:15}") int newAccountImageLimit,
             @org.springframework.beans.factory.annotation.Value("${closet.account.new-account.agent-daily-limit:10}") int newAccountAgentLimit) {
         this.jdbc = jdbc; this.agent = agent; this.newAccountHours = newAccountHours;
         this.newAccountImageLimit = Math.max(0, newAccountImageLimit); this.newAccountAgentLimit = Math.max(0, newAccountAgentLimit);
