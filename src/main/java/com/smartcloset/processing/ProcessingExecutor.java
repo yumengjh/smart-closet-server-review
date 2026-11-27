@@ -51,7 +51,7 @@ public class ProcessingExecutor {
             if(store.get(t.id()).status().equals("CANCEL_REQUESTED")){h.cancel(t);outcome="CANCELLED";}
         }catch(Exception e){error=e instanceof ProcessingException?e.getMessage():"阶段处理失败，已完成的成果保留。";outcome="FAILED";
             String code=e instanceof ProcessingException p?p.code():"LOCAL_FAILED";
-            if(code.equals("PROVIDER_HTTP_429"))resources.backoff(permit,e instanceof ProcessingException p?p.retryAfterMillis():1000);
+            if(code.equals("PROVIDER_HTTP_429")){String cur=resources.boundToken();resources.backoff(cur==null?permit:cur,e instanceof ProcessingException p?p.retryAfterMillis():1000);}
             if(code.equals("PROVIDER_HTTP_429")&&h.autoRetryRejected()||code.equals("RESOURCE_WAIT")||code.equals("PROCESSOR_BUSY")){store.defer(t,"QUEUED",System.currentTimeMillis()+(code.equals("PROCESSOR_BUSY")?500:e instanceof ProcessingException p?Math.max(1000,p.retryAfterMillis()):30000),"资源繁忙或上游限流，稍后继续");outcome="DEFERRED";}
             else if(code.startsWith("PROVIDER_HTTP_5")||Set.of("PROVIDER_TIMEOUT","PROVIDER_CONNECTION_FAILED","PROVIDER_INVALID_RESPONSE","PROVIDER_INTERRUPTED").contains(code)){outcome="UNKNOWN";unknown=Set.of("PROVIDER_TIMEOUT","PROVIDER_CONNECTION_FAILED","PROVIDER_INTERRUPTED").contains(code);}
             LoggerFactory.getLogger(getClass()).warn("Processing stage {} {}",t.id(),code,e);

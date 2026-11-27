@@ -46,7 +46,7 @@ public class ProcessingResources {
     public void dispatch(String token){store.db().update("UPDATE resource_permit SET status='DISPATCHED',heartbeat_ms=?,dispatched_at_ms=? WHERE token=? AND status='GRANTED'",System.currentTimeMillis(),System.currentTimeMillis(),token);}
     /** Issue #161: permits that were granted but not yet used to call the model are given back; a dispatched call is not touched. */
     public int cancelUndispatched(String bindingPrefix){return store.db().update("UPDATE resource_permit SET status='FINISHED' WHERE binding LIKE ? AND status='GRANTED'",bindingPrefix+"%");}
-    public void backoff(String token,long millis){if(token!=null)store.db().update("UPDATE resource_permit SET status='COOLDOWN',deadline_ms=? WHERE token=?",System.currentTimeMillis()+Math.max(1000,millis),token);}
+    public void backoff(String token,long millis){if(token!=null)store.db().update("UPDATE resource_permit SET status='COOLDOWN',deadline_ms=? WHERE token=? AND status IN ('GRANTED','DISPATCHED')",System.currentTimeMillis()+Math.max(1000,millis),token);}
     public void heartbeat(String token){store.db().update("UPDATE resource_permit SET heartbeat_ms=? WHERE token=? AND status IN ('GRANTED','DISPATCHED')",System.currentTimeMillis(),token);}
     public void finish(String token,boolean unknown){if(token!=null)store.db().update("UPDATE resource_permit SET status=? WHERE token=? AND status IN ('GRANTED','DISPATCHED')",unknown?"UNKNOWN":"FINISHED",token);}
     public void usage(Object usage){var c=current.get();if(c!=null)store.usage(c.attempt(),usage);}
