@@ -103,12 +103,12 @@ class BatchServiceTest {
         }
     }
     @Test void insufficientGenerationQuotaKeepsRecognizedTargetsForExplicitContinuation()throws Exception {
-        var v=two(Strategy.SMART);db.update("INSERT INTO ai_daily_quota(owner_username,quota_date,used) VALUES(?,?,17)",username,quotaDay());
+        var v=two(Strategy.SMART);db.update("INSERT INTO ai_daily_quota(owner_username,quota_date,used) VALUES(?,?,57)",username,quotaDay());
         batches.start(v.id,UUID.randomUUID(),new Start(new Detect(List.of(),"test","gpt-6-luna"),"test","gpt-image-2.5-flare"));v=settled(v.id);
-        assertEquals(20,quota());assertEquals(2,v.targets.size());assertEquals(1,v.targets.stream().filter(t->t.jobId!=null).count());assertNull(v.automaticGeneration);
-        db.update("UPDATE ai_daily_quota SET used=19 WHERE owner_username=? AND quota_date=?",username,quotaDay());
+        assertEquals(60,quota());assertEquals(2,v.targets.size());assertEquals(1,v.targets.stream().filter(t->t.jobId!=null).count());assertNull(v.automaticGeneration);
+        db.update("UPDATE ai_daily_quota SET used=59 WHERE owner_username=? AND quota_date=?",username,quotaDay());
         batches.generate(v.id,UUID.randomUUID(),new Generate(List.of(v.targets.stream().filter(t->t.jobId==null).findFirst().orElseThrow().id),1,1024,"FIXED","test","gpt-image-2.5-flare","low"));v=settled(v.id);
-        assertEquals(20,quota());assertEquals(2,v.targets.stream().filter(t->t.jobId!=null).count());assertEquals(2,recognized.get());
+        assertEquals(60,quota());assertEquals(2,v.targets.stream().filter(t->t.jobId!=null).count());assertEquals(2,recognized.get());
     }
     @Test void repeatedSubmissionAndSingleRedoReuseRecognitionAndPreserveOriginals()throws Exception {
         var v=two(Strategy.SMART);UUID key=UUID.randomUUID();var request=new Detect(List.of(),"test","gpt-6-luna");batches.detect(v.id,key,request);batches.detect(v.id,key,request);v=settled(v.id);
@@ -144,10 +144,10 @@ class BatchServiceTest {
         recognized.set(0);batches.detect(v.id,UUID.randomUUID(),new Detect(List.of(new Marker(src.id(),.5,.5)),"test","gpt-6-luna"));v=settled(v.id);assertEquals(1,quota());assertEquals(1,recognized.get());assertEquals(1,v.targets.size());assertTrue(v.targets.getFirst().completion);
     }
     @Test void quotaExhaustionRetainsRecognitionInPersistentQueue()throws Exception {
-        var v=two(Strategy.SMART);db.update("INSERT INTO ai_daily_quota(owner_username,quota_date,used) VALUES(?,?,20)",username,quotaDay());
+        var v=two(Strategy.SMART);db.update("INSERT INTO ai_daily_quota(owner_username,quota_date,used) VALUES(?,?,60)",username,quotaDay());
         batches.detect(v.id,UUID.randomUUID(),new Detect(List.of(),"test","gpt-6-luna"));
         for(int i=0;i<100&&db.queryForObject("SELECT COUNT(*) FROM execution_task WHERE owner_username=? AND status='WAITING_QUOTA'",Integer.class,username)==0;i++)Thread.sleep(25);
-        assertTrue(db.queryForObject("SELECT COUNT(*) FROM execution_task WHERE owner_username=? AND status='WAITING_QUOTA'",Integer.class,username)>0);assertEquals(20,quota());assertEquals(0,recognized.get());assertEquals(2,batches.get(v.id).calls.size());
+        assertTrue(db.queryForObject("SELECT COUNT(*) FROM execution_task WHERE owner_username=? AND status='WAITING_QUOTA'",Integer.class,username)>0);assertEquals(60,quota());assertEquals(0,recognized.get());assertEquals(2,batches.get(v.id).calls.size());
     }
     @Test void failedGenerationKeepsOtherResultsAndUnknownReceiptsAreNeverRequeued()throws Exception {
         var v=two(Strategy.SMART);batches.detect(v.id,UUID.randomUUID(),new Detect(List.of(),"test","gpt-6-luna"));v=settled(v.id);
