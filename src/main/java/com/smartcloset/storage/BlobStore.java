@@ -28,6 +28,12 @@ public interface BlobStore {
      */
     default boolean known(String key) throws IOException { return exists(key); }
     void delete(String key) throws IOException;
+    /** Copies an object to another key; a bucket does it without the bytes passing through this server. */
+    default void copy(String from, String to) throws IOException {
+        byte[] bytes = get(from);
+        if (bytes == null) throw new java.nio.file.NoSuchFileException(from);
+        put(to, bytes, contentType(to));
+    }
     /** Every object whose key starts with the prefix. */
     List<Entry> list(String prefix) throws IOException;
     /** Changes whenever the object's content may have changed; null when it does not exist. Derived files key on it. */
