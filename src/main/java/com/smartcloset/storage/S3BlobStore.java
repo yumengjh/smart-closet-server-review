@@ -47,7 +47,7 @@ public class S3BlobStore implements BlobStore {
         settings.requireS3();
         this.settings = settings; this.clock = clock;
         this.signer = new SigV4(settings.accessKey(), settings.secretKey(), settings.region());
-        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build();
+        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).followRedirects(HttpClient.Redirect.NEVER).build();
     }
 
     public StorageSettings settings() { return settings; }
@@ -64,6 +64,21 @@ public class S3BlobStore implements BlobStore {
         var response = send("PUT", objectPath(key), Map.of(), headers, bytes, sha);
         if (response.statusCode() / 100 != 2) throw failure("上传", key, response);
         versions.put(key, new Remembered(sha, clock.millis()));
+    }
+
+    /**
+     * Server-side CopyObject (metadata, including the recorded sha256, is copied with the object). The bytes stay in the
+     * bucket, so copying a preset image costs one short request from this host. Falls back to get and put when the
+     * bucket refuses (some S3-compatible stores answer 200 with an error document).
+     */
+    @Override public void copy(String from, String to) throws IOException {
+        var headers = new TreeMap<String, String>();
+        headers.put("x-amz-copy-source", "/" + settings.bucket() + "/" + SigV4.encode(settings.prefix() + BlobStore.checked(from), false));
+        versions.remove(to);
+        var response = send("PUT", objectPath(to), Map.of(), headers, null, SigV4.EMPTY_SHA256);
+        boolean failed = response.statusCode() / 100 != 2 || response.body() != null && new String(response.body(), java.nio.charset.StandardCharsets.UTF_8).contains("<Error>");
+        if (!failed) return;
+        BlobStore.super.copy(from, to);
     }
 
     @Override public byte[] get(String key) throws IOException {

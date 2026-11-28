@@ -104,6 +104,20 @@ public class ImageVariants {
     }
 
     /**
+     * Where the bucket already holds this copy, or null: never scales or uploads on the calling thread, so a list can ask
+     * about every row. Costs a remembered version lookup and a file check. Lists fall back to the server for the rest.
+     */
+    public String bucketCopy(String key, int width, boolean webp) throws IOException {
+        if (!bucket) return null;
+        String version = store.version(key);
+        if (version == null) return null;
+        String name = hash(key + "|" + version) + "-w" + snap(width);
+        String extension = webp ? "webp" : BlobStore.contentType(key).equals("image/jpeg") ? "jpg" : "png";
+        Path file = root.resolve(name.substring(0, 2)).resolve(name + "." + extension);
+        return Files.isRegularFile(file) && uploadedHere(file) ? bucketKey(name + "." + extension) : null;
+    }
+
+    /**
      * Removes every scaled copy of an original that is about to be deleted for good (回收站彻底删除), on this disk and in
      * the bucket. Call it before deleting the original: copies are named after the original's current version. Returns
      * how many copies were removed; a copy that cannot be removed is only logged (it can no longer be reached by key).
