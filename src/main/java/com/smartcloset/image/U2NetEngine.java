@@ -98,6 +98,16 @@ public class U2NetEngine implements SegmentationEngine {
         finally { lastUsedMs = System.currentTimeMillis(); lifecycle.readLock().unlock(); }
     }
 
+    /** Search can reuse a warm session without loading one alongside the image embedding model. */
+    public Optional<MaskResult> segmentIfLoaded(BufferedImage original) {
+        lifecycle.readLock().lock();
+        try {
+            if (!loaded()) return Optional.empty();
+            try { return Optional.of(infer(original, null)); }
+            finally { lastUsedMs = System.currentTimeMillis(); }
+        } finally { lifecycle.readLock().unlock(); }
+    }
+
     private MaskResult infer(BufferedImage original, Region region) {
         int ow = original.getWidth(), oh = original.getHeight();
         if (region != null) region.validate(ow, oh);
