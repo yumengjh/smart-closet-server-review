@@ -283,17 +283,27 @@ public class GarmentRepository {
     }
     /** Projection plus where each effective field came from: USER for owner edits, otherwise the recognition state. */
     public record Sourced(Projection projection, Map<String,String> fieldStatus) {}
+    private record SourcedRow(String id, long revision, String status, String name, boolean favorite, String automatic, String overrides) {}
     public List<Sourced> sourcedProjection(String owner) { return sourcedProjection(owner, false); }
     /** {@code includeWanted}: also 种草 garments (search only; recommendations always use the owned ones). */
     public List<Sourced> sourcedProjection(String owner, boolean includeWanted) {
-        return jdbc.query("SELECT id,revision,closet_status,name,favorite,automatic_json,overrides_json FROM garment WHERE owner_username=? AND closet_status" + (includeWanted ? " IN ('ACTIVE','WANTED')" : "='ACTIVE'") + " ORDER BY updated_at_ms DESC,id DESC", (rs,n) -> {
-            var automatic=rs.getString("automatic_json")==null?null:json.readValue(rs.getString("automatic_json"),Recognition.Result.class);
-            var userValues=overrides(rs.getString("overrides_json"));var fields=effective(automatic,userValues);
-            var status=new LinkedHashMap<String,String>();
-            for(var key:fields.keySet())status.put(key,userValues.containsKey(key)?"USER":automatic==null||automatic.attributes().get(key)==null?"UNKNOWN":automatic.attributes().get(key).status().name());
-            var projection=new Projection(UUID.fromString(rs.getString("id")),rs.getLong("revision"),rs.getString("closet_status"),rs.getString("name"),rs.getBoolean("favorite"),fields,ClosetClassification.family(fields.getOrDefault("category",List.of())),List.of("fit","thickness","wearingModes").stream().allMatch(k -> userValues.containsKey(k)&&!userValues.get(k).isEmpty()));
-            return new Sourced(projection,status);
-        },owner);
+        var rows = jdbc.query("SELECT id,revision,closet_status,name,favorite,automatic_json,overrides_json FROM garment WHERE owner_username=? AND closet_status"
+                + (includeWanted ? " IN ('ACTIVE','WANTED')" : "='ACTIVE'") + " ORDER BY updated_at_ms DESC,id DESC", (rs, n) ->
+                new SourcedRow(rs.getString("id"), rs.getLong("revision"), rs.getString("closet_status"), rs.getString("name"),
+                    rs.getBoolean("favorite"), rs.getString("automatic_json"), rs.getString("overrides_json")), owner);
+        // Release the shared connection before interpreting the wardrobe's JSON or classifying garments.
+        var sourced = new ArrayList<Sourced>(rows.size());
+        for (var row : rows) {
+            var automatic = row.automatic() == null ? null : json.readValue(row.automatic(), Recognition.Result.class);
+            var userValues = overrides(row.overrides()); var fields = effective(automatic, userValues);
+            var status = new LinkedHashMap<String, String>();
+            for (var key : fields.keySet()) status.put(key, userValues.containsKey(key) ? "USER" : automatic == null || automatic.attributes().get(key) == null ? "UNKNOWN" : automatic.attributes().get(key).status().name());
+            var projection = new Projection(UUID.fromString(row.id()), row.revision(), row.status(), row.name(), row.favorite(), fields,
+                ClosetClassification.family(fields.getOrDefault("category", List.of())),
+                List.of("fit", "thickness", "wearingModes").stream().allMatch(k -> userValues.containsKey(k) && !userValues.get(k).isEmpty()));
+            sourced.add(new Sourced(projection, status));
+        }
+        return sourced;
     }
     /** Issue #88: category of every garment in the closet or waiting to go in, and whether the owner set it themselves. */
     public record CategorySource(String id,String status,String name,List<String> category,boolean userConfirmed) {}
