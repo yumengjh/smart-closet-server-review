@@ -38,7 +38,7 @@ public class WorkflowFiles {
     public Path directory(UUID id) { return root.resolve(id.toString()); }
     /** Storage key of a task image. */
     public String key(UUID id, String name) {
-        if (!name.matches("input\\.png|base-cutout\\.png|step-[0-5]\\.png|original\\.(jpg|png)")) throw ProcessingException.invalid("无效的工作流图片名称。");
+        if (!name.matches("input\\.png|(?:base|enhanced)-cutout\\.png|step-[0-5]\\.png|original\\.(jpg|png)")) throw ProcessingException.invalid("无效的工作流图片名称。");
         return "workflows/" + id + "/" + name;
     }
     private static String dataKey(UUID id, String name) { return "workflows/" + id + "/" + name; }
