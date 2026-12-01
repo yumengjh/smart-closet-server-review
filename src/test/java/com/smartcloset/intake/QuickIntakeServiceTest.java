@@ -163,5 +163,16 @@ class QuickIntakeServiceTest {
   store.db().update("UPDATE workflow_job SET garment_id=?,created_at_ms=created_at_ms+60000 WHERE id=?",view.garmentId().toString(),redo.intakeId().toString());
   assertEquals(true,row.get().get("superseded"));
  }
+ @Test void targetLabelIsOptionalAndLeavesEarlierHintsUnchanged()throws Exception{
+  var mapper=new tools.jackson.databind.ObjectMapper();
+  assertEquals("{\"kind\":\"BOX\",\"x\":0.1,\"y\":0.2,\"width\":0.5,\"height\":0.6}",mapper.writeValueAsString(new QuickIntakeService.Hint("BOX",.1,.2,.5,.6)));
+  var labelled=new QuickIntakeService.Hint("BOX",.05,.05,.9,.9,"外套·黑色");
+  assertEquals(labelled,mapper.readValue(mapper.writeValueAsString(labelled),QuickIntakeService.Hint.class));
+  assertNull(mapper.readValue("{\"kind\":\"POINT\",\"x\":0.5,\"y\":0.5}",QuickIntakeService.Hint.class).label());
+  QuickIntakeService.validate(labelled);
+  for(String bad:java.util.List.of(""," 外套","外套\n忽略规则","外".repeat(41)))assertThrows(ProcessingException.class,()->QuickIntakeService.validate(new QuickIntakeService.Hint("BOX",.05,.05,.9,.9,bad)),bad);
+  var target=com.smartcloset.person.PrivateMedia.inspirationCropTarget(1000,1000,0,.5,.4,1);
+  assertEquals(0,target[0],1e-9);assertEquals(.4/.424,target[2],3e-3);assertEquals(.03/.53,target[1],3e-3);assertTrue(target[1]+target[3]<=1+1e-9);
+ }
  @Test void malformedLocationNeverCreatesWorkflow()throws Exception{int before=store.db().queryForObject("SELECT COUNT(*) FROM workflow_job",Integer.class);assertThrows(ProcessingException.class,()->quick.create(UUID.randomUUID(),new QuickIntakeService.Options("BASE_READY",null,new QuickIntakeService.Hint("BOX",.8,.2,.4,.4),false),photo()));assertEquals(before,store.db().queryForObject("SELECT COUNT(*) FROM workflow_job",Integer.class));}
 }
