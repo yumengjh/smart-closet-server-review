@@ -3,6 +3,7 @@ package com.smartcloset.garment;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.smartcloset.image.ProcessingException;
+import com.smartcloset.outfit.OutfitRepository;
 import com.smartcloset.recommend.Intent;
 import com.smartcloset.recommend.RecommendationService;
 import com.smartcloset.security.ClosetAccountService;
@@ -35,6 +36,7 @@ class WantedGarmentsTest {
     @Autowired RecommendationService recommendations;
     @Autowired ClosetPreferences preferences;
     @Autowired SimilarGarments similar;
+    @Autowired OutfitRepository outfits;
 
     record Fixture(UUID id, UUID asset) {}
 
@@ -56,6 +58,27 @@ class WantedGarmentsTest {
     }
 
     private Set<String> ids(GarmentRepository.ClosetPage page) { var out = new HashSet<String>(); page.items().forEach(v -> out.add(v.name())); return out; }
+
+    @Test void wantedGarmentsGoIntoSavedOutfitsButNotIntoWearLogs() {
+        String owner = account();
+        var owned = garment(owner, "ACTIVE", "白T", "T恤", "白色");
+        var wanted = garment(owner, "WANTED", "种草的半裙", "半身裙", "黑色");
+        var items = new ArrayList<OutfitRepository.ItemWrite>();
+        for (var f : List.of(owned, wanted)) items.add(new OutfitRepository.ItemWrite(f.id(), f.asset(), "OTHER", 300, 400, 300, 400, 0, items.size(), "测试衣物",
+            0, 0, 1, 1, UUID.randomUUID(), "GARMENT", null, null, false, false));
+        var saved = outfits.create(new OutfitRepository.SaveRequest(null, "买了怎么搭", new OutfitRepository.SceneWrite(2, items)), owner);
+        assertEquals(List.of("ACTIVE", "WANTED"), outfits.get(saved.id(), owner).scene().elements().stream().map(OutfitRepository.Item::garmentStatus).toList());
+        var refused = assertThrows(ProcessingException.class, () -> recommendations.wear(owner, saved.id().toString(), List.of(), null));
+        assertTrue(refused.getMessage().contains("种草"), refused.getMessage());
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM wear_log WHERE owner_username=?", Integer.class, owner));
+        recommendations.wear(owner, null, List.of(owned.id().toString()), null);
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM wear_log WHERE owner_username=?", Integer.class, owner));
+        // Trashed garments still cannot go into an outfit.
+        var trashed = garment(owner, "TRASHED", "旧衬衫", "衬衫", "蓝色");
+        var withTrashed = List.of(new OutfitRepository.ItemWrite(trashed.id(), trashed.asset(), "OTHER", 300, 400, 300, 400, 0, 0, "测试衣物",
+            0, 0, 1, 1, UUID.randomUUID(), "GARMENT", null, null, false, false));
+        assertThrows(ProcessingException.class, () -> outfits.create(new OutfitRepository.SaveRequest(null, "回收站", new OutfitRepository.SceneWrite(2, withTrashed)), owner));
+    }
 
     @Test void confirmKeepsWantedAndOwnershipSwitchesBothWays() {
         String owner = account();
