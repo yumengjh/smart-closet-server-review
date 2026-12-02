@@ -72,6 +72,12 @@ public class ImageVariants {
         return WIDTHS[WIDTHS.length - 1];
     }
 
+    public byte[] encodePrivate(byte[] original, int width, boolean webp) {
+        encoders.acquireUninterruptibly();
+        try { return encode(Images.sampledForWidth(original, width).image(), width, webp ? "webp" : "jpg"); }
+        finally { encoders.release(); }
+    }
+
     /** The cached copy, created on first use; null when the original does not exist. */
     public Variant variant(String key, int width, boolean webp) throws IOException {
         String version = store.version(key);
