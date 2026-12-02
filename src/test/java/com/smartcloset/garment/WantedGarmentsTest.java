@@ -169,4 +169,29 @@ class WantedGarmentsTest {
         assertEquals("种草", preferences.update(owner, reset).wantedLabel());
         assertEquals("种草", preferences.update(owner, Map.of("wantedLabel", "")).wantedLabel());
     }
+
+    /** 账号偏好（2026-12-02 设计）：打开页、上次离开的页面与衣柜展示方式跟随账号，非法值拒收，默认值存 NULL。 */
+    @Test void startPageAndWardrobeLayoutFollowTheAccount() {
+        String owner = account();
+        var fresh = preferences.get(owner);
+        assertEquals("today", fresh.startPage());
+        assertEquals("grid", fresh.wardrobeLayout());
+        assertNull(fresh.lastPage());
+        assertEquals("想要", preferences.update(owner, Map.of("wantedLabel", "想要")).wantedLabel());
+        var chosen = preferences.update(owner, Map.of("startPage", "wardrobe", "wardrobeLayout", "rack"));
+        assertEquals("wardrobe", chosen.startPage());
+        assertEquals("rack", chosen.wardrobeLayout());
+        assertEquals("想要", chosen.wantedLabel(), "other preferences stay untouched");
+        assertNull(preferences.update(owner, Map.of("lastPage", "/outfits")).lastPage(), "the last page is only kept while the start page is last");
+        assertEquals("/garment/abc-123", preferences.update(owner, Map.of("startPage", "last", "lastPage", "/garment/abc-123")).lastPage());
+        assertEquals("/try/album", preferences.update(owner, Map.of("lastPage", "/try/album")).lastPage());
+        for (Object bad : List.of("/try-on", "/admin", "/login", "/wardrobe?q=1", "https://example.com/today", "/garment/../x", 3))
+            assertThrows(ProcessingException.class, () -> preferences.update(owner, Map.of("lastPage", bad)), String.valueOf(bad));
+        assertThrows(ProcessingException.class, () -> preferences.update(owner, Map.of("startPage", "admin")));
+        assertThrows(ProcessingException.class, () -> preferences.update(owner, Map.of("wardrobeLayout", "list")));
+        assertNull(preferences.update(owner, Map.of("startPage", "today")).lastPage(), "leaving last forgets the page");
+        assertNull(db.queryForObject("SELECT start_page FROM closet_preference WHERE owner_username=?", String.class, owner), "the default is stored as NULL");
+        var reset = new HashMap<String, Object>(); reset.put("wardrobeLayout", null);
+        assertEquals("grid", preferences.update(owner, reset).wardrobeLayout());
+    }
 }
