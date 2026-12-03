@@ -194,4 +194,26 @@ class WantedGarmentsTest {
         var reset = new HashMap<String, Object>(); reset.put("wardrobeLayout", null);
         assertEquals("grid", preferences.update(owner, reset).wardrobeLayout());
     }
+
+    /** 衣柜排序与筛选跟随账号（V96）：整体替换、规范化，未知键丢弃，非法值拒收，null 即忘掉。 */
+    @Test void wardrobeSortAndFiltersFollowTheAccount() {
+        String owner = account();
+        assertNull(preferences.get(owner).wardrobeView(), "never set");
+        var raw = new HashMap<String, Object>();
+        raw.put("sort", "color"); raw.put("ownership", "WANTED");
+        raw.put("category", List.of(" 裙子 ", "裤子", "裙子", "")); raw.put("season", List.of("夏"));
+        raw.put("imageStyle", ""); raw.put("tag", "通勤"); raw.put("q", "红色连衣裙"); raw.put("page", 3);
+        var saved = preferences.update(owner, Map.of("wardrobeView", raw)).wardrobeView();
+        assertEquals(Map.of("sort", "color", "ownership", "WANTED", "category", List.of("裙子", "裤子"), "season", List.of("夏"), "tag", "通勤"), saved,
+                "trimmed, deduplicated, empty values and unknown keys (search text, page) dropped");
+        assertEquals(saved, preferences.update(owner, Map.of("startPage", "wardrobe")).wardrobeView(), "other keys leave it alone");
+        assertEquals(Map.of("sort", "name"), preferences.update(owner, Map.of("wardrobeView", Map.of("sort", "name"))).wardrobeView(), "replaced as a whole");
+        for (Object bad : List.of(Map.of("sort", "price"), Map.of("ownership", "MINE"), Map.of("imageStyle", "OIL"), Map.of("category", "裙子"),
+                Map.of("color", List.of("<b>")), Map.of("season", List.of(1)), Map.of("category", java.util.Collections.nCopies(11, "裙子")), "sort=name"))
+            assertThrows(ProcessingException.class, () -> preferences.update(owner, Map.of("wardrobeView", bad)), String.valueOf(bad));
+        var forget = new HashMap<String, Object>(); forget.put("wardrobeView", null);
+        assertNull(preferences.update(owner, forget).wardrobeView());
+        db.update("UPDATE closet_preference SET wardrobe_view='{broken' WHERE owner_username=?", owner);
+        assertNull(preferences.get(owner).wardrobeView(), "a stored value that no longer parses counts as never set");
+    }
 }

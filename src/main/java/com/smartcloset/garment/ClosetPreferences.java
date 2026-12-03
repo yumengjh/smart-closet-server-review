@@ -9,6 +9,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,7 +20,8 @@ import org.springframework.transaction.annotation.Transactional;
  * label for the closet, notifications and the assistant's wording, never part of recommendations or model input.
  * V95 (docs/design/2026-12-02-账号偏好：打开页与衣柜展示方式设计.md): the page opened after sign-in, the last page left
  * (only kept while the start page is "last") and the wardrobe layout. They only steer the interface, so they never reach
- * recommendations, models, analytics or management exports.
+ * recommendations, models, analytics or management exports. V96: the wardrobe's sort and filters (no search text, picture,
+ * page or scroll position), normalized here and kept as JSON.
  */
 @Service
 public class ClosetPreferences {
@@ -32,11 +35,16 @@ public class ClosetPreferences {
     static final Pattern LAST_PAGE = Pattern.compile(
             "/(today|wardrobe|outfits|try|try/album|inspirations|collections|settings|trash|pending|tasks|help|vip"
                     + "|(garment|outfits|inspirations|collections)/[A-Za-z0-9-]{1,64})");
+    static final Set<String> OWNERSHIPS = Set.of("ALL", "OWNED", "WANTED");
+    static final Set<String> IMAGE_STYLES = Set.of("ALL", "PHOTO", "ILLUSTRATION", "SKETCH", "OTHER");
+    static final int MAX_FILTER_VALUES = 10;
+    static final int MAX_FILTER_TEXT = 30;
+    private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     public record View(String wantedLabel, String defaultWantedLabel, boolean customized, boolean analyticsOptOut,
-                       String startPage, String lastPage, String wardrobeLayout) {}
+                       String startPage, String lastPage, String wardrobeLayout, Map<String, Object> wardrobeView) {}
 
-    private record Row(String wantedLabel, boolean analyticsOptOut, String startPage, String lastPage, String wardrobeLayout) {}
+    private record Row(String wantedLabel, boolean analyticsOptOut, String startPage, String lastPage, String wardrobeLayout, String wardrobeView) {}
 
     private final JdbcTemplate db;
     public ClosetPreferences(JdbcTemplate db) { this.db = db; }
@@ -55,20 +63,21 @@ public class ClosetPreferences {
 
     public View get(String owner) {
         Row row = owner == null ? null : db.query(
-                "SELECT wanted_label,analytics_opt_out,start_page,last_page,wardrobe_layout FROM closet_preference WHERE owner_username=?",
-                (r, n) -> new Row(r.getString(1), r.getBoolean(2), r.getString(3), r.getString(4), r.getString(5)), owner)
+                "SELECT wanted_label,analytics_opt_out,start_page,last_page,wardrobe_layout,wardrobe_view FROM closet_preference WHERE owner_username=?",
+                (r, n) -> new Row(r.getString(1), r.getBoolean(2), r.getString(3), r.getString(4), r.getString(5), r.getString(6)), owner)
                 .stream().findFirst().orElse(null);
         String label = row == null || row.wantedLabel() == null || row.wantedLabel().isBlank() ? DEFAULT_WANTED_LABEL : row.wantedLabel();
         String start = row == null || row.startPage() == null || !START_PAGES.contains(row.startPage()) ? DEFAULT_START_PAGE : row.startPage();
         String layout = row == null || row.wardrobeLayout() == null || !WARDROBE_LAYOUTS.contains(row.wardrobeLayout()) ? DEFAULT_WARDROBE_LAYOUT : row.wardrobeLayout();
         String last = "last".equals(start) && row.lastPage() != null && LAST_PAGE.matcher(row.lastPage()).matches() ? row.lastPage() : null;
         return new View(label, DEFAULT_WANTED_LABEL, !label.equals(DEFAULT_WANTED_LABEL), row != null && row.analyticsOptOut(),
-                start, last, layout);
+                start, last, layout, row == null ? null : storedView(row.wardrobeView()));
     }
 
     /**
      * Only keys present in the patch change. A blank or null wantedLabel restores the default, as does a null startPage
-     * or wardrobeLayout. lastPage is ignored unless the start page is "last"; leaving "last" forgets it.
+     * or wardrobeLayout. lastPage is ignored unless the start page is "last"; leaving "last" forgets it. wardrobeView is
+     * replaced as a whole (null forgets it).
      */
     @Transactional
     public View update(String owner, Map<String, Object> patch) {
@@ -89,6 +98,11 @@ public class ClosetPreferences {
             String layout = choice(patch.get("wardrobeLayout"), WARDROBE_LAYOUTS, "wardrobeLayout");
             columns.put("wardrobe_layout", layout == null || layout.equals(DEFAULT_WARDROBE_LAYOUT) ? null : layout);
         }
+        if (patch.containsKey("wardrobeView")) {
+            Object raw = patch.get("wardrobeView");
+            if (raw != null && !(raw instanceof Map<?, ?>)) throw ProcessingException.invalid("wardrobeView 必须是对象。");
+            columns.put("wardrobe_view", raw == null ? null : JSON.writeValueAsString(normalizedView((Map<?, ?>) raw)));
+        }
         if (patch.containsKey("lastPage")) {
             Object raw = patch.get("lastPage");
             if (!(raw instanceof String page) || !LAST_PAGE.matcher(page).matches()) throw ProcessingException.invalid("lastPage 不是可以记住的页面。");
@@ -102,6 +116,51 @@ public class ClosetPreferences {
         names.add("updated_at_ms"); values.add(System.currentTimeMillis());
         db.update(SqlDialect.of(db).upsert("closet_preference", "owner_username", String.join(",", names)), values.toArray());
         return get(owner);
+    }
+
+    /** Known keys only, each checked; anything unknown is dropped so an older server ignores newer fields. */
+    static Map<String, Object> normalizedView(Map<?, ?> raw) {
+        var view = new LinkedHashMap<String, Object>();
+        Object sort = raw.get("sort");
+        if (sort != null) {
+            if (!(sort instanceof String value) || !GarmentRepository.CLOSET_SORTS.contains(value)) throw ProcessingException.invalid("wardrobeView.sort 不是可用的排序。");
+            view.put("sort", value);
+        }
+        Object ownership = raw.get("ownership");
+        if (ownership != null) {
+            if (!(ownership instanceof String value) || !OWNERSHIPS.contains(value)) throw ProcessingException.invalid("wardrobeView.ownership 只能是 ALL、OWNED、WANTED。");
+            view.put("ownership", value);
+        }
+        for (String key : List.of("category", "color", "season")) {
+            Object values = raw.get(key);
+            if (values == null) continue;
+            if (!(values instanceof List<?> list) || list.size() > MAX_FILTER_VALUES) throw ProcessingException.invalid("wardrobeView." + key + " 最多 " + MAX_FILTER_VALUES + " 项。");
+            var clean = new ArrayList<String>();
+            for (Object value : list) { String text = filterText(value, key); if (!text.isEmpty() && !clean.contains(text)) clean.add(text); }
+            if (!clean.isEmpty()) view.put(key, clean);
+        }
+        Object style = raw.get("imageStyle");
+        if (style != null && !"".equals(style)) {
+            if (!(style instanceof String value) || !IMAGE_STYLES.contains(value)) throw ProcessingException.invalid("wardrobeView.imageStyle 不是可用的图片风格。");
+            view.put("imageStyle", value);
+        }
+        Object tag = raw.get("tag");
+        if (tag != null) { String text = filterText(tag, "tag"); if (!text.isEmpty()) view.put("tag", text); }
+        return view;
+    }
+
+    private static String filterText(Object raw, String key) {
+        if (!(raw instanceof String value)) throw ProcessingException.invalid("wardrobeView." + key + " 必须是文字。");
+        String text = value.strip();
+        if (text.codePointCount(0, text.length()) > MAX_FILTER_TEXT || text.chars().anyMatch(Character::isISOControl) || text.matches(".*[<>\"'`\\\\].*"))
+            throw ProcessingException.invalid("wardrobeView." + key + " 含有不支持的内容。");
+        return text;
+    }
+
+    /** A stored value that no longer parses or validates is treated as never set. */
+    private static Map<String, Object> storedView(String json) {
+        if (json == null || json.isBlank()) return null;
+        try { return normalizedView(JSON.readValue(json, Map.class)); } catch (RuntimeException broken) { return null; }
     }
 
     private static String choice(Object raw, Set<String> allowed, String field) {
