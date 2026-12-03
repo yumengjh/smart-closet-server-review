@@ -140,6 +140,10 @@ public class OutfitRepository {
             long now = System.currentTimeMillis();
             String name = cleanName(request.name());
             Scene scene = snapshot(request.scene(), owner);
+            if (sourceId == null && request.recommendationLogId() != null) {
+                UUID existing = sameRecommendation(owner, request.recommendationLogId(), scene);
+                if (existing != null) return get(existing, owner);
+            }
             jdbc.update("INSERT INTO outfit(id,owner_username,name,scene_version,scene_json,revision,created_at_ms,updated_at_ms,inspiration_id) VALUES(?,?,?,?,?,0,?,?,?)",
                     id.toString(), owner, name, SCENE_VERSION, json.writeValueAsString(scene), now, now, sourceId);
             recommendationSource(id, owner, request.recommendationLogId());
@@ -174,6 +178,26 @@ public class OutfitRepository {
         if (visible == 0) {
             throw new ProcessingException(HttpStatus.NOT_FOUND, "INSPIRATION_NOT_FOUND", "没有找到这条穿搭收藏。");
         }
+    }
+
+    /**
+     * #309：同一条推荐保存过、衣物集合相同的搭配（网络慢时连点「穿上看看」、多个标签页、重试）。锁住账号行让并发的新建排队，
+     * 后到的直接复用先建的那套。只看带推荐来源的新建；画板里手动新建的搭配可以有意存两份。
+     */
+    private UUID sameRecommendation(String owner, String logId, Scene scene) {
+        jdbc.queryForObject("SELECT username FROM closet_user WHERE username=? FOR UPDATE", String.class, owner);
+        var wanted = garmentSet(scene);
+        var rows = jdbc.query("SELECT id,scene_json FROM outfit WHERE owner_username=? AND recommendation_log_id=? ORDER BY created_at_ms",
+                (rs, n) -> new String[] {rs.getString(1), rs.getString(2)}, owner, logId);
+        for (String[] row : rows)
+            if (wanted.equals(garmentSet(json.readValue(row[1], Scene.class)))) return UUID.fromString(row[0]);
+        return null;
+    }
+
+    private static java.util.Set<UUID> garmentSet(Scene scene) {
+        var ids = new java.util.HashSet<UUID>();
+        for (Item item : scene.elements()) if (item.garmentId() != null) ids.add(item.garmentId());
+        return ids;
     }
 
     private void recommendationSource(UUID outfitId, String owner, String logId) {
