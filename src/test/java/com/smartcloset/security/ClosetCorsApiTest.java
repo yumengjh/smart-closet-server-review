@@ -18,7 +18,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.config.import=optional:file:./target/no-local-secrets.yml", "closet.model-path=target/absent.onnx",
-        "closet.cors.allowed-origins=https://closet.example.com", "CLOSET_COOKIE_SECURE=true"})
+        "closet.cors.allowed-origins=" + ClosetCorsApiTest.ORIGIN + "," + ClosetCorsApiTest.CAPACITOR_ORIGIN,
+        "CLOSET_COOKIE_SECURE=true", "closet.app.min-version=1.2.0"})
 class ClosetCorsApiTest {
     @TempDir static Path storage;
     @DynamicPropertySource static void config(DynamicPropertyRegistry p) { p.add("closet.storage-dir", () -> storage.toString()); }
@@ -29,9 +30,13 @@ class ClosetCorsApiTest {
     final JsonMapper json = JsonMapper.builder().build();
     final Map<String, String> cookies = new LinkedHashMap<>();
     static final String ORIGIN = "https://closet.example.com";
+    static final String CAPACITOR_ORIGIN = "capacitor://app.closet.example.com";
 
     HttpRequest.Builder request(String path) {
-        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).header("Origin", ORIGIN);
+        return request(path, ORIGIN);
+    }
+    HttpRequest.Builder request(String path, String origin) {
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).header("Origin", origin);
     }
     HttpResponse<String> send(HttpRequest.Builder request) throws Exception {
         if (!cookies.isEmpty()) request.header("Cookie", String.join("; ", cookies.values()));
@@ -42,7 +47,10 @@ class ClosetCorsApiTest {
         return response;
     }
     void cors(HttpResponse<String> response) {
-        assertEquals(ORIGIN, response.headers().firstValue("access-control-allow-origin").orElseThrow());
+        cors(response, ORIGIN);
+    }
+    void cors(HttpResponse<String> response, String origin) {
+        assertEquals(origin, response.headers().firstValue("access-control-allow-origin").orElseThrow());
         assertEquals("true", response.headers().firstValue("access-control-allow-credentials").orElseThrow());
         // Field names are case-insensitive; with compression on, Tomcat folds the list into one lower-case value (#198).
         assertTrue(response.headers().allValues("vary").stream().anyMatch(v -> v.toLowerCase(java.util.Locale.ROOT).contains("origin")), response.headers().allValues("vary").toString());
@@ -71,6 +79,42 @@ class ClosetCorsApiTest {
         assertEquals(200, quick.statusCode(), quick.body()); cors(quick);
         assertTrue(quick.headers().firstValue("access-control-allow-headers").orElseThrow().toLowerCase().contains("x-upload-owner"));
     }
+
+    @Test void capacitorPreflightAllowsVersionHeaderAndSessionCredentials() throws Exception {
+        var preflight = send(request("/api/auth/login", CAPACITOR_ORIGIN)
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "content-type,x-xsrf-token,x-closet-client")
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()));
+        assertEquals(200, preflight.statusCode(), preflight.body());
+        cors(preflight, CAPACITOR_ORIGIN);
+        assertTrue(preflight.headers().firstValue("access-control-allow-headers").orElseThrow()
+                .toLowerCase(java.util.Locale.ROOT).contains("x-closet-client"));
+
+        var outdated = send(request("/api/auth/login", CAPACITOR_ORIGIN)
+                .header(AppClientGate.HEADER, "ios/1.1.9").POST(HttpRequest.BodyPublishers.noBody()));
+        assertEquals(426, outdated.statusCode(), outdated.body());
+        cors(outdated, CAPACITOR_ORIGIN);
+        assertEquals("APP_UPDATE_REQUIRED", json.readTree(outdated.body()).path("code").asText());
+
+        var csrf = send(request("/api/auth/csrf", CAPACITOR_ORIGIN).header(AppClientGate.HEADER, "ios/1.2.0").GET());
+        assertEquals(200, csrf.statusCode(), csrf.body());
+        cors(csrf, CAPACITOR_ORIGIN);
+        String token = json.readTree(csrf.body()).path("token").asText();
+        String user = "native-" + UUID.randomUUID().toString().substring(0, 8);
+        accounts.create(user, "InitialPassword123!", "USER");
+        var login = send(request("/api/auth/login", CAPACITOR_ORIGIN)
+                .header(AppClientGate.HEADER, "ios/1.2.0").header("X-XSRF-TOKEN", token)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("username", user, "password", "InitialPassword123!")))));
+        assertEquals(200, login.statusCode(), login.body());
+        cors(login, CAPACITOR_ORIGIN);
+        assertTrue(cookies.containsKey("YIXU_SESSION"));
+        var session = send(request("/api/auth/me", CAPACITOR_ORIGIN).header(AppClientGate.HEADER, "ios/1.2.0").GET());
+        assertEquals(200, session.statusCode(), session.body());
+        cors(session, CAPACITOR_ORIGIN);
+        assertEquals(user, json.readTree(session.body()).path("username").asText());
+    }
+
     @Test void untrustedOriginsHeadersAndInternalCallbacksHaveNoCorsAccess() throws Exception {
         var evil = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/auth/csrf"))
                 .header("Origin", "https://evil.example.com").GET().build(), HttpResponse.BodyHandlers.ofString());
