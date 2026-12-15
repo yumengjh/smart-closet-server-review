@@ -76,7 +76,7 @@ public class GarmentRepository {
             var effective = effective(automatic, overrides);
             var runs = jdbc.query("SELECT id,status,created_at_ms,output_url FROM workflow_job WHERE garment_id=? ORDER BY created_at_ms DESC,id DESC",
                 (rs, n) -> new Run(UUID.fromString(rs.getString(1)), rs.getString(2), rs.getLong(3), rs.getString(4)), id.toString());
-            var images = jdbc.query("SELECT a.id,j.id AS job_id,a.file_name,a.kind,a.review_status,a.width,a.height,(SELECT MIN(step_no) FROM workflow_step s WHERE s.job_id=j.id AND s.step_type='GENERATE' AND s.status='SUCCEEDED') AS generated_step FROM image_asset a JOIN workflow_job j ON a.job_id=j.id WHERE j.garment_id=? ORDER BY j.created_at_ms,a.created_at_ms,a.file_name",
+            var images = jdbc.query("SELECT a.id,j.id AS job_id,a.file_name,a.kind,a.review_status,a.width,a.height,(SELECT MIN(step_no) FROM workflow_step s WHERE s.job_id=j.id AND s.step_type='GENERATE' AND s.status='SUCCEEDED') AS generated_step FROM image_asset a JOIN workflow_job j ON a.job_id=j.id WHERE j.garment_id=? AND a.kind<>'AI_PENDING' ORDER BY j.created_at_ms,a.created_at_ms,a.file_name",
                     (rs,n) -> new ImageOption(UUID.fromString(rs.getString(1)), "/api/workflows/" + rs.getString(2) + "/files/" + rs.getString(3), rs.getString(4), rs.getString(5), "AI_ENHANCED".equals(rs.getString(4)) || "GENERATE".equals(rs.getString(4)) || rs.getObject("generated_step")!=null && rs.getString(3).matches("step-[0-5]\\.png") && Integer.parseInt(rs.getString(3).substring(5,6))>=rs.getInt("generated_step"),
                     (Integer) rs.getObject("width"), (Integer) rs.getObject("height")), id.toString());
             return new View(id, r.revision(), UUID.fromString(r.source()), assetUrl(r.source()), r.origin(), UUID.fromString(r.display()), assetUrl(r.display()),
@@ -131,7 +131,7 @@ public class GarmentRepository {
         jdbc.query("SELECT garment_id,id,status,created_at_ms,output_url FROM workflow_job WHERE garment_id IN (" + marks(found) + ") ORDER BY created_at_ms DESC,id DESC",
             rs -> { runs.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(new Run(UUID.fromString(rs.getString(2)), rs.getString(3), rs.getLong(4), rs.getString(5))); }, found.toArray());
         var images = new HashMap<String, List<ImageOption>>();
-        jdbc.query("SELECT j.garment_id,a.id,j.id AS job_id,a.file_name,a.kind,a.review_status,a.width,a.height,(SELECT MIN(step_no) FROM workflow_step s WHERE s.job_id=j.id AND s.step_type='GENERATE' AND s.status='SUCCEEDED') AS generated_step FROM image_asset a JOIN workflow_job j ON a.job_id=j.id WHERE j.garment_id IN (" + marks(found) + ") ORDER BY j.created_at_ms,a.created_at_ms,a.file_name",
+        jdbc.query("SELECT j.garment_id,a.id,j.id AS job_id,a.file_name,a.kind,a.review_status,a.width,a.height,(SELECT MIN(step_no) FROM workflow_step s WHERE s.job_id=j.id AND s.step_type='GENERATE' AND s.status='SUCCEEDED') AS generated_step FROM image_asset a JOIN workflow_job j ON a.job_id=j.id WHERE j.garment_id IN (" + marks(found) + ") AND a.kind<>'AI_PENDING' ORDER BY j.created_at_ms,a.created_at_ms,a.file_name",
             rs -> { images.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(imageOption(rs)); }, found.toArray());
         // Image processing state of each garment's latest image job, the same steps as imageProcessing(Row) in bulk.
         var latestJobs = rows.values().stream().map(f -> f.row().latestImage()).filter(Objects::nonNull).distinct().toList();
@@ -484,7 +484,7 @@ public class GarmentRepository {
         if (request == null || request.revision() == null || request.assetId() == null) throw ProcessingException.invalid("选择图片需要 revision 和 assetId。");
         tx.executeWithoutResult(t -> {
             var r = row(id, true); checkRevision(r, request.revision());
-            int count = jdbc.queryForObject("SELECT COUNT(*) FROM image_asset a JOIN workflow_job j ON a.job_id=j.id WHERE a.id=? AND j.garment_id=?", Integer.class, request.assetId().toString(), id.toString());
+            int count = jdbc.queryForObject("SELECT COUNT(*) FROM image_asset a JOIN workflow_job j ON a.job_id=j.id WHERE a.id=? AND j.garment_id=? AND a.kind<>'AI_PENDING'", Integer.class, request.assetId().toString(), id.toString());
             if (count != 1) throw ProcessingException.invalid("图片不属于此衣物。");
             jdbc.update("UPDATE garment SET display_asset_id=?,source_origin=CASE WHEN source_origin='PRESET' THEN 'USER_UPLOAD' ELSE source_origin END,display_user_selected=1,revision=revision+1,updated_at_ms=? WHERE id=?", request.assetId().toString(), System.currentTimeMillis(), id.toString());
             bumpQuickSelection(id);
@@ -522,6 +522,7 @@ public class GarmentRepository {
                     (r,n) -> Map.entry(r.getString("kind"), r.getString("job_id")), request.assetId().toString(), id.toString());
             if (asset.isEmpty()) throw ProcessingException.invalid("图片不属于此衣物。");
             var chosen = asset.getFirst();
+            if ("AI_PENDING".equals(chosen.getKey())) throw ProcessingException.invalid("这张图还没通过检查，不能选作展示图。");
             if (!"INPUT".equals(chosen.getKey())) {
                 jdbc.update("UPDATE image_asset SET review_status='APPROVED',review_note=NULL,reviewed_at_ms=? WHERE id=?",
                         System.currentTimeMillis(), request.assetId().toString());
