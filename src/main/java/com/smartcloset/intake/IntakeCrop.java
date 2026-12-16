@@ -115,6 +115,17 @@ public final class IntakeCrop {
         return new double[]{(double) minX / w, (double) minY / h, (double) (maxX + 1 - minX) / w, (double) (maxY + 1 - minY) / h};
     }
 
+    /** The early enhancement may stand for the final one when both looked at the same box, or at boxes overlapping this much (IoU). */
+    static final double AGREE = 0.6;
+
+    /** Whether the box the early enhancement was cut from agrees with the final one: identical, or IoU at least {@link #AGREE}. */
+    public static boolean agree(double[] early, double[] fin) {
+        if (early == null || fin == null || early.length != 4 || fin.length != 4) return false;
+        boolean same = true;
+        for (int i = 0; i < 4; i++) same &= Math.abs(early[i] - fin[i]) < 1e-9;
+        return same || iou(early, fin) >= AGREE;
+    }
+
     static double iou(double[] a, double[] b) {
         double iw = Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]));
         double ih = Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]));
