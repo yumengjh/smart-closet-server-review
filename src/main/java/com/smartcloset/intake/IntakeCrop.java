@@ -78,5 +78,49 @@ public final class IntakeCrop {
         return out;
     }
 
+    /**
+     * The recognition's target bounds read the way they agree with the local cutout. The prompt asks for bounds relative to
+     * the original (panel A of the 1600x840 reference: A drawn letterboxed into 800x800 at (0, 40)), but in the 2026-12-16
+     * experiment about one answer in seven gave them relative to the whole composite: right height, half the width, shifted
+     * up and left. Both readings are compared with the cutout's opaque extent; the composite reading is taken only when it
+     * clearly agrees better (IoU at least 0.5 and 0.2 above the given reading). Without a cutout the given bounds stand.
+     */
+    public static double[] reconcile(double[] given, int width, int height, double[] cutout) {
+        if (given == null || cutout == null || width <= 0 || height <= 0) return given;
+        double[] composite = fromComposite(given, width, height);
+        if (composite == null) return given;
+        double asGiven = iou(given, cutout), asComposite = iou(composite, cutout);
+        return asComposite >= 0.5 && asComposite - asGiven >= 0.2 ? composite : given;
+    }
+
+    /** Bounds given relative to the whole reference composite, mapped back onto the original; null when they miss panel A. */
+    static double[] fromComposite(double[] box, int width, int height) {
+        double scale = Math.min(800d / width, 800d / height), w = width * scale, h = height * scale;
+        double left = (800 - w) / 2, top = 40 + (800 - h) / 2;
+        double x0 = clamp((box[0] * 1600 - left) / w), y0 = clamp((box[1] * 840 - top) / h);
+        double x1 = clamp(((box[0] + box[2]) * 1600 - left) / w), y1 = clamp(((box[1] + box[3]) * 840 - top) / h);
+        return x1 > x0 && y1 > y0 ? new double[]{x0, y0, x1 - x0, y1 - y0} : null;
+    }
+
+    /** The opaque extent of a cutout (alpha above 16) as a 0 to 1 box; null without transparency (a fallback original) or when empty. */
+    public static double[] opaqueBounds(BufferedImage cutout) {
+        if (cutout == null || !cutout.getColorModel().hasAlpha()) return null;
+        int w = cutout.getWidth(), h = cutout.getHeight(), minX = w, minY = h, maxX = -1, maxY = -1;
+        boolean clear = false;
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            if ((cutout.getRGB(x, y) >>> 24) > 16) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+            else clear = true;
+        }
+        if (!clear || maxX < 0) return null;
+        return new double[]{(double) minX / w, (double) minY / h, (double) (maxX + 1 - minX) / w, (double) (maxY + 1 - minY) / h};
+    }
+
+    static double iou(double[] a, double[] b) {
+        double iw = Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]));
+        double ih = Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]));
+        double inter = iw * ih, union = a[2] * a[3] + b[2] * b[3] - inter;
+        return union > 0 ? inter / union : 0;
+    }
+
     private static double clamp(double v) { return Math.max(0, Math.min(1, v)); }
 }

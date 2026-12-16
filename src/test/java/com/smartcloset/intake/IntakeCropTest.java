@@ -53,4 +53,35 @@ class IntakeCropTest {
         assertArrayEquals(new int[]{1200, 900}, IntakeCrop.outputSize(new IntakeCrop.Rect(0, 0, 1200, 900)), "already in range");
         assertArrayEquals(new int[]{1600, 800}, IntakeCrop.outputSize(new IntakeCrop.Rect(0, 0, 3200, 1600)));
     }
+
+    /** The A-panel box of a width x height original written in the frame of the whole 1600x840 reference composite. */
+    private static double[] inComposite(double[] a, int width, int height) {
+        double scale = Math.min(800d / width, 800d / height), w = width * scale, h = height * scale, left = (800 - w) / 2, top = 40 + (800 - h) / 2;
+        return new double[]{(left + a[0] * w) / 1600, (top + a[1] * h) / 840, a[2] * w / 1600, a[3] * h / 840};
+    }
+
+    @Test void boundsGivenInTheCompositeFrameAreMappedBackOntoTheOriginal() {
+        double[] truth = {.1, .05, .8, .9};
+        double[] back = IntakeCrop.fromComposite(inComposite(truth, 400, 800), 400, 800);
+        assertArrayEquals(truth, back, 1e-9);
+        assertNull(IntakeCrop.fromComposite(new double[]{.6, .1, .3, .5}, 400, 800), "a box on panel B is not on the original");
+    }
+
+    @Test void reconcileTakesTheCompositeReadingOnlyWhenTheCutoutClearlyAgreesWithIt() {
+        double[] garment = {.1, .05, .8, .9};
+        double[] misread = inComposite(garment, 400, 800);
+        assertArrayEquals(garment, IntakeCrop.reconcile(misread, 400, 800, new double[]{.12, .06, .76, .88}), 1e-9, "half-width composite answer is mapped back");
+        assertArrayEquals(garment, IntakeCrop.reconcile(garment, 400, 800, new double[]{.12, .06, .76, .88}), "a correct answer stays");
+        assertArrayEquals(misread, IntakeCrop.reconcile(misread, 400, 800, null), "without a cutout nothing is guessed");
+        double[] small = {.4, .4, .2, .2};
+        assertArrayEquals(small, IntakeCrop.reconcile(small, 1000, 1000, new double[]{0, 0, 1, 1}), "neither reading fits: keep the given one");
+    }
+
+    @Test void opaqueBoundsReadTheCutoutAndIgnoreAnOpaqueFallback() {
+        var cut = new java.awt.image.BufferedImage(100, 200, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        var g = cut.createGraphics(); g.setColor(java.awt.Color.BLUE); g.fillRect(10, 20, 50, 100); g.dispose();
+        assertArrayEquals(new double[]{.1, .1, .5, .5}, IntakeCrop.opaqueBounds(cut), 1e-9);
+        assertNull(IntakeCrop.opaqueBounds(new java.awt.image.BufferedImage(10, 10, java.awt.image.BufferedImage.TYPE_INT_RGB)), "no alpha: the original was used");
+        assertNull(IntakeCrop.opaqueBounds(new java.awt.image.BufferedImage(10, 10, java.awt.image.BufferedImage.TYPE_INT_ARGB)), "fully clear");
+    }
 }
