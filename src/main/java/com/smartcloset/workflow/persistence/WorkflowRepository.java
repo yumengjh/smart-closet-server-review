@@ -203,7 +203,7 @@ public class WorkflowRepository {
             throw ProcessingException.invalid("decision 为 APPROVED、REJECTED 或 PENDING；备注最多 1000 字。");
         tx.executeWithoutResult(t -> {
             var job = requireRow(jobId); var asset = asset(assetId);
-            if (!asset.jobId.equals(job.id) || "INPUT".equals(asset.kind)) throw ProcessingException.invalid("请选择此任务的一张输出图片。");
+            if (!asset.jobId.equals(job.id) || "INPUT".equals(asset.kind) || "AI_PENDING".equals(asset.kind)) throw ProcessingException.invalid("请选择此任务的一张输出图片。");
             asset.reviewStatus = request.decision(); asset.reviewNote = request.note(); asset.reviewedAtMs = System.currentTimeMillis();
             assets.updateById(asset);
             if ("APPROVED".equals(request.decision())) job.selectedAssetId = asset.id;
