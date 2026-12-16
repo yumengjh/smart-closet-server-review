@@ -84,4 +84,14 @@ class IntakeCropTest {
         assertNull(IntakeCrop.opaqueBounds(new java.awt.image.BufferedImage(10, 10, java.awt.image.BufferedImage.TYPE_INT_RGB)), "no alpha: the original was used");
         assertNull(IntakeCrop.opaqueBounds(new java.awt.image.BufferedImage(10, 10, java.awt.image.BufferedImage.TYPE_INT_ARGB)), "fully clear");
     }
+
+    @Test void anEarlyEnhancementStandsForTheFinalOneOnlyWhenBothLookedAtTheSameBox() {
+        double[] box = {.2, .2, .5, .6};
+        assertTrue(IntakeCrop.agree(box, new double[]{.2, .2, .5, .6}), "the same user box");
+        assertTrue(IntakeCrop.agree(box, new double[]{.22, .2, .5, .6}), "a slightly shifted box");
+        assertFalse(IntakeCrop.agree(box, new double[]{.6, 0, .3, .3}), "another place");
+        assertFalse(IntakeCrop.agree(box, new double[]{.2, .2, .2, .2}), "a much smaller box inside it: IoU below 0.6");
+        assertFalse(IntakeCrop.agree(box, null));
+        assertFalse(IntakeCrop.agree(null, box));
+    }
 }
