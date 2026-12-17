@@ -59,14 +59,15 @@ public class AnnouncementEvents {
     public void record(Batch batch, String username, boolean administrator, String address) {
         delivery.requireEnabled();
         if (batch == null || batch.events() == null || batch.events().isEmpty()) return;
-        var events = new ArrayList<Event>();
-        for (Event e : batch.events().stream().limit(MAX_EVENTS).toList()) if (e != null && wellFormed(e) && (username != null || "LOGIN".equals(e.slot()))) events.add(e);
-        if (events.isEmpty()) return;
+        var accepted = new ArrayList<Event>();
+        for (Event e : batch.events().stream().limit(MAX_EVENTS).toList()) if (e != null && wellFormed(e) && (username != null || "LOGIN".equals(e.slot()))) accepted.add(e);
+        if (accepted.isEmpty()) return;
         if (username == null) {
-            int granted = takeAnonymous(address, events.size());
+            int granted = takeAnonymous(address, accepted.size());
             if (granted <= 0) return;
-            events = new ArrayList<>(events.subList(0, granted));
+            accepted = new ArrayList<>(accepted.subList(0, granted));
         }
+        final var events = accepted;
         String platform = AnnouncementDelivery.platform(batch.platform());
         String version = AnnouncementDelivery.version(batch.webVersion());
         var subject = delivery.subject(username, platform, version == null ? LENIENT_VERSION : version);

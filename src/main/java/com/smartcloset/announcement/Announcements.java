@@ -72,7 +72,7 @@ public class Announcements {
         Placement placement(String slot) { return placements.stream().filter(p -> p.slot().equals(slot)).findFirst().orElse(null); }
     }
     record SlotRow(String slot, boolean enabled, int maxItems, String defaultFrequency, String note, long revision, long updatedAtMs) {}
-    private record Snapshot(long loadedAt, List<Row> rows, Map<String, SlotRow> slots) {}
+    record Snapshot(long loadedAt, List<Row> rows, Map<String, SlotRow> slots) {}
 
     public record QuickStats(long impressionUsers, long readUsers, long clickUsers, Double readRate, Double clickRate) {}
     /** Full announcement as the management platform sees it. */
@@ -339,8 +339,9 @@ public class Announcements {
         if (!FREQUENCIES.contains(change.defaultFrequency())) throw invalid("defaultFrequency 取值不正确。");
         boolean banner = List.of("TOP_BAR", "TODAY_BANNER", "TRY_BANNER").contains(slot);
         int max = change.maxItems();
-        if (banner ? max < 1 || max > 3 : "INBOX".equals(slot) ? max != 0 : max != 1)
-            throw invalid(banner ? "这个位置每次最多显示 1 到 3 条。" : "INBOX".equals(slot) ? "消息中心不限条数，maxItems 固定为 0。" : "这个位置固定每次显示 1 条。");
+        // Fixed slots (POPUP, LOGIN: one; INBOX: unlimited) take back exactly the stored value, so the platform can send the form as it got it.
+        if (banner ? max < 1 || max > 3 : max != current.maxItems())
+            throw invalid(banner ? "这个位置每次最多显示 1 到 3 条。" : "这个位置的条数是固定的，不能修改。");
         String note = change.note() == null || change.note().isBlank() ? null : change.note().strip();
         if (note != null && (note.codePointCount(0, note.length()) > 400 || note.chars().anyMatch(c -> Character.isISOControl(c) && c != '\n'))) throw invalid("说明最多 400 个字。");
         int changed = db.update("UPDATE announcement_slot SET enabled=?,max_items=?,default_frequency=?,note=?,revision=revision+1,updated_at_ms=? WHERE slot_key=? AND revision=?",

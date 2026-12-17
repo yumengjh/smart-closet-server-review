@@ -61,7 +61,7 @@ public class AnnouncementDelivery {
         private Boolean entitled; private boolean entitledRead;
 
         Subject(String username, String platform, String webVersion, long now) {
-            this.username = username; this.platform = platform(platform); this.webVersion = version(webVersion); this.now = now;
+            this.username = username; this.platform = AnnouncementDelivery.platform(platform); this.webVersion = AnnouncementDelivery.version(webVersion); this.now = now;
         }
         @Override public boolean signedIn() { return username != null; }
         @Override public String username() { return username; }
