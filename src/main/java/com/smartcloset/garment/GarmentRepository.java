@@ -350,21 +350,27 @@ public class GarmentRepository {
     }
     /** Only confirmed, currently visible clothes (owned or 种草) contribute reusable account-specific choices. */
     public Map<String, List<String>> metadataOptions(String owner) {
-        var choices = new LinkedHashMap<String, SortedSet<String>>();
-        for (var field : RecognitionSchema.FIELDS) choices.put(field.key(), new TreeSet<>());
+        var all = new ArrayList<Map<String, List<String>>>();
         jdbc.query("SELECT automatic_json,overrides_json FROM garment WHERE owner_username=? AND closet_status IN ('ACTIVE','WANTED')", (rs, n) -> {
-            effectiveOf(rs.getString(1), rs.getString(2)).forEach((key, values) -> {
-                choices.get(key).addAll(values);
-                if (key.equals("primaryColor")) for (String value : values) choices.get(key).add(MetadataValues.colorFamily(value));
-            });
+            all.add(effectiveOf(rs.getString(1), rs.getString(2)));
             return null;
         }, owner);
+        return metadataChoices(all);
+    }
+    /** The choices of {@link #metadataOptions(String)} over given effective values; the guest snapshot reuses it for the clothes it publishes. */
+    public static Map<String, List<String>> metadataChoices(Collection<Map<String, List<String>>> effectives) {
+        var choices = new LinkedHashMap<String, SortedSet<String>>();
+        for (var field : RecognitionSchema.FIELDS) choices.put(field.key(), new TreeSet<>());
+        for (var effective : effectives) effective.forEach((key, values) -> {
+            choices.get(key).addAll(values);
+            if (key.equals("primaryColor")) for (String value : values) choices.get(key).add(MetadataValues.colorFamily(value));
+        });
         var result = new LinkedHashMap<String, List<String>>();
         choices.forEach((key, values) -> result.put(key, List.copyOf(values)));
         return result;
     }
-    public List<RecognitionSchema.Field> metadataFields(String owner) {
-        var choices = metadataOptions(owner);
+    public List<RecognitionSchema.Field> metadataFields(String owner) { return metadataFields(metadataOptions(owner)); }
+    public static List<RecognitionSchema.Field> metadataFields(Map<String, List<String>> choices) {
         return RecognitionSchema.FIELDS.stream().map(f -> {
             var values = new LinkedHashSet<>(f.options()); values.addAll(choices.get(f.key()));
             return new RecognitionSchema.Field(f.key(), f.label(), List.copyOf(values), f.multiple(), f.suggestion());
