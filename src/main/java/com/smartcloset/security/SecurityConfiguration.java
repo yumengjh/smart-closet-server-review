@@ -151,6 +151,9 @@ public class SecurityConfiguration {
                     // Feedback (design 2026-11-23): signed-out visitors may send it, CSRF still applies; the controller decides who sent it.
                     .requestMatchers(HttpMethod.GET, "/api/feedback/options", "/api/feedback/challenge").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/feedback").permitAll()
+                    // Announcements (design 2026-12-17): the login-page list, the pictures and the event report are open; the report still needs CSRF.
+                    .requestMatchers(HttpMethod.GET, "/api/announcements/public", "/api/announcements/*/image", "/api/announcements/*/thumb").permitAll()
+                    .requestMatchers(HttpMethod.POST, "/api/announcements/events").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/public/creations/showcases", "/api/public/creations/showcases/*/image").permitAll()
                     .requestMatchers(HttpMethod.HEAD, "/api/public/creations/showcases", "/api/public/creations/showcases/*/image").permitAll()
                     // #195: the only anonymous try-on route, a short-lived random-token capability for one reference image.
