@@ -143,7 +143,8 @@ public class Announcements {
         return snapshot = new Snapshot(now, List.copyOf(rows), Map.copyOf(slots));
     }
 
-    void invalidate() { snapshot = null; }
+    /** Throws away the 30 second snapshot; every write calls it, tests that edit rows directly do too. */
+    public void invalidate() { snapshot = null; }
 
     // ---- management: reads --------------------------------------------------------------------------------------------------
 
