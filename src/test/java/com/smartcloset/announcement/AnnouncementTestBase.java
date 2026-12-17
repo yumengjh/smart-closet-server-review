@@ -52,7 +52,7 @@ abstract class AnnouncementTestBase {
     @BeforeEach void cleanSlate() {
         mvc = MockMvcBuilders.webAppContextSetup(context).addFilters(security).build();
         db.update("DELETE FROM announcement");
-        for (var e : Map.of("POPUP", "ONCE", "TOP_BAR", "UNTIL_CLOSED", "TODAY_BANNER", "UNTIL_CLOSED", "TRY_BANNER", "UNTIL_CLOSED", "LOGIN", "EVERY_OPEN", "INBOX", "EVERY_OPEN").entrySet())
+        for (var e : Map.of("TOP_BAR", "UNTIL_CLOSED", "LOGIN", "EVERY_OPEN", "INBOX", "EVERY_OPEN").entrySet())
             db.update("UPDATE announcement_slot SET enabled=TRUE,max_items=?,default_frequency=? WHERE slot_key=?", e.getKey().equals("INBOX") ? 0 : 1, e.getValue(), e.getKey());
         announcements.invalidate();
     }

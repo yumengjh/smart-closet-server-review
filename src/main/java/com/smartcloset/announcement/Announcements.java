@@ -42,7 +42,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
  */
 @Service
 public class Announcements {
-    public static final List<String> SLOTS = List.of("POPUP", "TOP_BAR", "TODAY_BANNER", "TRY_BANNER", "LOGIN", "INBOX");
+    public static final List<String> SLOTS = List.of("TOP_BAR", "LOGIN", "INBOX");
     public static final List<String> FREQUENCIES = List.of("ONCE", "DAILY", "EVERY_OPEN", "UNTIL_CLOSED");
     public static final List<String> LEVELS = List.of("INFO", "FEATURE", "EVENT", "IMPORTANT");
     public static final List<String> STATES = List.of("DRAFT", "TESTING", "SCHEDULED", "LIVE", "ENDED", "WITHDRAWN");
@@ -338,9 +338,9 @@ public class Announcements {
         var current = readSlots().stream().filter(s -> s.slot().equals(slot)).findFirst().orElseThrow();
         if (change.revision() != current.revision()) throw slotConflict();
         if (!FREQUENCIES.contains(change.defaultFrequency())) throw invalid("defaultFrequency 取值不正确。");
-        boolean banner = List.of("TOP_BAR", "TODAY_BANNER", "TRY_BANNER").contains(slot);
+        boolean banner = "TOP_BAR".equals(slot);
         int max = change.maxItems();
-        // Fixed slots (POPUP, LOGIN: one; INBOX: unlimited) take back exactly the stored value, so the platform can send the form as it got it.
+        // Fixed slots (LOGIN: one; INBOX: unlimited) take back exactly the stored value, so the platform can send the form as it got it.
         if (banner ? max < 1 || max > 3 : max != current.maxItems())
             throw invalid(banner ? "这个位置每次最多显示 1 到 3 条。" : "这个位置的条数是固定的，不能修改。");
         String note = change.note() == null || change.note().isBlank() ? null : change.note().strip();
@@ -492,7 +492,8 @@ public class Announcements {
     private Audience unreadable() { return new Audience(AnnouncementAudience.VERSION, List.of((JsonNode) JsonNodeFactory.instance.objectNode().put("type", "UNREADABLE")), List.of()); }
 
     private List<Placement> placements(String text) {
-        try { return json.readValue(text, new TypeReference<List<Placement>>() {}); }
+        // Slots removed by V101 may still sit in older rows; they are dropped on read.
+        try { return json.readValue(text, new TypeReference<List<Placement>>() {}).stream().filter(p -> p != null && SLOTS.contains(p.slot())).toList(); }
         catch (RuntimeException e) { log.warn("announcement placements unreadable"); return List.of(); }
     }
 

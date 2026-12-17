@@ -20,12 +20,12 @@ class AnnouncementStatsTest extends AnnouncementTestBase {
 
     @Test void impressionsCountOncePerThirtyMinutesAndUsersOncePerDayAndSlot() throws Exception {
         var s = session(account());
-        var a = publish(at("TODAY_BANNER", "EVERY_OPEN"));
-        send(s, "MOBILE", a, "TODAY_BANNER", "IMPRESSION");
-        send(s, "MOBILE", a, "TODAY_BANNER", "IMPRESSION");
+        var a = publish(at("TOP_BAR", "EVERY_OPEN"));
+        send(s, "MOBILE", a, "TOP_BAR", "IMPRESSION");
+        send(s, "MOBILE", a, "TOP_BAR", "IMPRESSION");
         assertEquals(1, sum("impressions", a.id()), "the second one inside half an hour is dropped");
         db.update("UPDATE announcement_receipt SET last_impression_at_ms=last_impression_at_ms-3600000");
-        send(s, "MOBILE", a, "TODAY_BANNER", "IMPRESSION");
+        send(s, "MOBILE", a, "TOP_BAR", "IMPRESSION");
         assertEquals(2, sum("impressions", a.id()));
         assertEquals(1, sum("impression_users", a.id()), "one person, one day, one slot");
         assertEquals(2, db.queryForObject("SELECT impressions FROM announcement_receipt WHERE announcement_id=?", Integer.class, a.id()));
@@ -33,15 +33,15 @@ class AnnouncementStatsTest extends AnnouncementTestBase {
 
     @Test void readsAndDismissesOncePerDayClicksUpToTheCeiling() throws Exception {
         var s = session(account());
-        var a = publish(at("TODAY_BANNER", null));
-        for (int i = 0; i < 3; i++) { send(s, "MOBILE", a, "TODAY_BANNER", "READ"); send(s, "MOBILE", a, "TODAY_BANNER", "DISMISS"); }
+        var a = publish(at("TOP_BAR", null));
+        for (int i = 0; i < 3; i++) { send(s, "MOBILE", a, "TOP_BAR", "READ"); send(s, "MOBILE", a, "TOP_BAR", "DISMISS"); }
         assertEquals(1, sum("reads", a.id()));
         assertEquals(1, sum("dismisses", a.id()));
         db.update("UPDATE announcement_receipt SET read_at_ms=read_at_ms-2*86400000, dismissed_at_ms=dismissed_at_ms-2*86400000");
-        send(s, "MOBILE", a, "TODAY_BANNER", "READ"); send(s, "MOBILE", a, "TODAY_BANNER", "DISMISS");
+        send(s, "MOBILE", a, "TOP_BAR", "READ"); send(s, "MOBILE", a, "TOP_BAR", "DISMISS");
         assertEquals(2, sum("reads", a.id()), "a new day counts again");
         assertEquals(2, sum("dismisses", a.id()));
-        String click = event(a, "TODAY_BANNER", "CLICK");
+        String click = event(a, "TOP_BAR", "CLICK");
         for (int i = 0; i < 2; i++) report(s, null, "MOBILE", java.util.Collections.nCopies(15, click).toArray(new String[0])).andExpect(status().isNoContent());
         assertEquals(20, sum("clicks", a.id()), "at most 20 clicks a day per person");
         assertEquals(1, sum("click_users", a.id()));
@@ -49,12 +49,12 @@ class AnnouncementStatsTest extends AnnouncementTestBase {
 
     @Test void headCountsFollowAccountsNotDevicesAndSlotsAddUp() throws Exception {
         var one = session(account()); var two = session(account());
-        var a = publish(at("TODAY_BANNER", null), at("TOP_BAR", null), at("INBOX", null));
-        send(one, "MOBILE", a, "TODAY_BANNER", "IMPRESSION");
-        send(one, "DESKTOP", a, "TOP_BAR", "IMPRESSION");
-        send(one, "DESKTOP", a, "TODAY_BANNER", "READ");
-        send(two, "PWA", a, "TODAY_BANNER", "IMPRESSION");
-        send(two, "PWA", a, "TODAY_BANNER", "CLICK");
+        var a = publish(at("TOP_BAR", null), at("INBOX", null));
+        send(one, "MOBILE", a, "TOP_BAR", "IMPRESSION");
+        send(one, "DESKTOP", a, "INBOX", "IMPRESSION");
+        send(one, "DESKTOP", a, "TOP_BAR", "READ");
+        send(two, "PWA", a, "TOP_BAR", "IMPRESSION");
+        send(two, "PWA", a, "TOP_BAR", "CLICK");
         var view = stats.stats(a.id(), null, null, null);
         assertEquals(3, view.totals().impressions());
         assertEquals(2, view.totals().impressionUsers(), "two people on three devices and slots");
@@ -63,7 +63,7 @@ class AnnouncementStatsTest extends AnnouncementTestBase {
         assertEquals(0.5, view.totals().readRate());
         assertEquals(0.5, view.totals().clickRate());
         var slots = view.slots();
-        assertEquals(List.of("TOP_BAR", "TODAY_BANNER"), slots.stream().map(AnnouncementStats.SlotStat::slot).toList());
+        assertEquals(List.of("TOP_BAR", "INBOX"), slots.stream().map(AnnouncementStats.SlotStat::slot).toList());
         assertEquals(3, slots.stream().mapToLong(AnnouncementStats.SlotStat::impressionUsers).sum(), "slot users are per day per slot sums");
         assertEquals(Set_of("MOBILE", "DESKTOP", "PWA"), view.platforms().stream().map(AnnouncementStats.PlatformStat::platform).collect(java.util.stream.Collectors.toSet()));
         assertEquals(LocalDate.now(Announcements.ZONE).toString(), view.daily().getLast().day());
@@ -76,29 +76,29 @@ class AnnouncementStatsTest extends AnnouncementTestBase {
 
     @Test void administratorsAndTestingNeverCount() throws Exception {
         String admin = account(), tester = account();
-        var live = publish(at("TODAY_BANNER", null));
-        send(session(admin, "ADMIN"), "MOBILE", live, "TODAY_BANNER", "IMPRESSION");
+        var live = publish(at("TOP_BAR", null));
+        send(session(admin, "ADMIN"), "MOBILE", live, "TOP_BAR", "IMPRESSION");
         assertEquals(0, sum("impressions", live.id()));
         assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM announcement_receipt WHERE announcement_id=? AND counted=FALSE", Integer.class, live.id()), "frequency still works for admins");
 
-        var d = draft("INFO", 0, audience(List.of(tester)), at("TODAY_BANNER", null), at("INBOX", null));
+        var d = draft("INFO", 0, audience(List.of(tester)), at("TOP_BAR", null), at("INBOX", null));
         var testing = announcements.test(d.id(), d.revision(), "t");
-        send(session(tester), "MOBILE", testing, "TODAY_BANNER", "IMPRESSION");
-        send(session(tester), "MOBILE", testing, "TODAY_BANNER", "READ");
+        send(session(tester), "MOBILE", testing, "TOP_BAR", "IMPRESSION");
+        send(session(tester), "MOBILE", testing, "TOP_BAR", "READ");
         assertEquals(0, sum("impressions", d.id()));
         assertEquals(0, sum("reads", d.id()));
         assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM announcement_receipt WHERE announcement_id=?", Integer.class, d.id()));
         announcements.publish(d.id(), testing.revision(), "t");
         assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM announcement_receipt WHERE announcement_id=?", Integer.class, d.id()), "test receipts are dropped at publishing");
-        send(session(tester), "MOBILE", announcements.get(d.id()), "TODAY_BANNER", "IMPRESSION");
+        send(session(tester), "MOBILE", announcements.get(d.id()), "TOP_BAR", "IMPRESSION");
         assertEquals(1, sum("impressions", d.id()));
     }
 
     @Test void visitorsCountWithoutPeopleAndAreLimitedPerAddress() throws Exception {
         var login = publish(at("LOGIN", null));
-        var banner = publish(at("TODAY_BANNER", null));
+        var banner = publish(at("TOP_BAR", null));
         report(null, "10.7.0.1", "MOBILE", event(login, "LOGIN", "IMPRESSION"), event(login, "LOGIN", "IMPRESSION"), event(login, "LOGIN", "CLICK"),
-                event(banner, "TODAY_BANNER", "IMPRESSION")).andExpect(status().isNoContent());
+                event(banner, "TOP_BAR", "IMPRESSION")).andExpect(status().isNoContent());
         var view = stats.stats(login.id(), null, null, null);
         assertEquals(2, view.totals().anonymousImpressions(), "no 30 minute rule without a person");
         assertEquals(1, view.totals().anonymousClicks());
@@ -114,24 +114,24 @@ class AnnouncementStatsTest extends AnnouncementTestBase {
 
     @Test void unfitReportsAreDroppedQuietly() throws Exception {
         var s = session(account());
-        var a = publish(at("TODAY_BANNER", null));
-        var other = publish(at("TOP_BAR", null));
-        report(s, null, "MOBILE", "{\"id\":\"" + a.id() + "\",\"contentVersion\":9,\"slot\":\"TODAY_BANNER\",\"type\":\"IMPRESSION\"}",
-                "{\"id\":\"" + java.util.UUID.randomUUID() + "\",\"contentVersion\":1,\"slot\":\"TODAY_BANNER\",\"type\":\"IMPRESSION\"}",
-                event(a, "TOP_BAR", "IMPRESSION"), event(a, "NOWHERE", "IMPRESSION"), event(a, "TODAY_BANNER", "SHARE"), "{\"id\":1}", "null",
-                event(other, "TOP_BAR", "IMPRESSION")).andExpect(status().isNoContent());
+        var a = publish(at("TOP_BAR", null));
+        var other = publish(at("INBOX", null));
+        report(s, null, "MOBILE", "{\"id\":\"" + a.id() + "\",\"contentVersion\":9,\"slot\":\"TOP_BAR\",\"type\":\"IMPRESSION\"}",
+                "{\"id\":\"" + java.util.UUID.randomUUID() + "\",\"contentVersion\":1,\"slot\":\"TOP_BAR\",\"type\":\"IMPRESSION\"}",
+                event(a, "INBOX", "IMPRESSION"), event(a, "NOWHERE", "IMPRESSION"), event(a, "TOP_BAR", "SHARE"), "{\"id\":1}", "null",
+                event(other, "INBOX", "IMPRESSION")).andExpect(status().isNoContent());
         assertEquals(0, sum("impressions", a.id()));
         assertEquals(1, sum("impressions", other.id()), "only the fitting one counted");
-        db.update("UPDATE announcement_slot SET enabled=FALSE WHERE slot_key='TODAY_BANNER'"); invalidate();
-        send(s, "MOBILE", a, "TODAY_BANNER", "IMPRESSION");
+        db.update("UPDATE announcement_slot SET enabled=FALSE WHERE slot_key='TOP_BAR'"); invalidate();
+        send(s, "MOBILE", a, "TOP_BAR", "IMPRESSION");
         assertEquals(0, sum("impressions", a.id()), "a switched-off slot takes no reports");
         report(s, null, "MOBILE", "oops").andExpect(status().isBadRequest());
     }
 
     @Test void receiptsGoOneHundredEightyDaysAfterTheEndButTheNumbersStay() throws Exception {
         var s = session(account());
-        var a = publish(at("TODAY_BANNER", null));
-        send(s, "MOBILE", a, "TODAY_BANNER", "IMPRESSION");
+        var a = publish(at("TOP_BAR", null));
+        send(s, "MOBILE", a, "TOP_BAR", "IMPRESSION");
         long now = System.currentTimeMillis();
         db.update("UPDATE announcement SET starts_at_ms=?,ends_at_ms=?", now - 200 * DAY, now - 100 * DAY); invalidate();
         assertEquals(0, events.sweep(now));
@@ -145,11 +145,11 @@ class AnnouncementStatsTest extends AnnouncementTestBase {
 
     @Test void statsFollowTheContentVersionAndRejectBadRanges() throws Exception {
         var s = session(account());
-        var a = publish(at("TODAY_BANNER", "EVERY_OPEN"));
-        send(s, "MOBILE", a, "TODAY_BANNER", "IMPRESSION");
+        var a = publish(at("TOP_BAR", "EVERY_OPEN"));
+        send(s, "MOBILE", a, "TOP_BAR", "IMPRESSION");
         var bumped = announcements.patch(a.id(), new Announcements.Patch(announcements.get(a.id()).revision(), null, null, null, null, null, null, null, null, null, null, null, true), "t");
-        send(s, "MOBILE", bumped, "TODAY_BANNER", "IMPRESSION");
-        send(s, "MOBILE", bumped, "TODAY_BANNER", "IMPRESSION");
+        send(s, "MOBILE", bumped, "TOP_BAR", "IMPRESSION");
+        send(s, "MOBILE", bumped, "TOP_BAR", "IMPRESSION");
         assertEquals(List.of(1, 2), stats.stats(a.id(), null, null, null).versions());
         assertEquals(1, stats.stats(a.id(), 1, null, null).totals().impressions());
         assertEquals(1, stats.stats(a.id(), 2, null, null).totals().impressions(), "versions are counted apart");

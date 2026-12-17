@@ -18,7 +18,7 @@ import org.springframework.stereotype.Service;
 
 /**
  * What one person sees (design 4 and 7): audience, time, slot switches and counts, the four frequencies kept per person on the
- * server, the daily popup limit, and the order. Cross-slot de-duplication on one screen is the front end's job. Nothing is written
+ * server, and the order (one banner only since design section 14). Nothing is written
  * here; reading an announcement or seeing it is reported through {@link AnnouncementEvents}.
  */
 @Service
@@ -32,7 +32,7 @@ public class AnnouncementDelivery {
     /** A list entry or detail: the notice plus whether this person read it and whether it is over. */
     public record InboxNotice(String id, int contentVersion, String level, String title, String summary, String body, String imageUrl, String thumbUrl,
                               Action action, boolean closable, String slot, String frequency, long startsAtMs, long endsAtMs, boolean read, boolean ended) {}
-    public record Active(boolean enabled, Map<String, List<?>> slots, int unread, boolean popupToday) {}
+    public record Active(boolean enabled, Map<String, List<?>> slots, int unread) {}
     public record PublicNotices(List<Notice> items) {}
     public record InboxPage(List<InboxNotice> items, int page, int size, long total, int unread) {}
 
@@ -99,12 +99,8 @@ public class AnnouncementDelivery {
         var snapshot = announcements.snapshot();
         var receipts = receipts(username);
         LocalDate today = LocalDate.now(Announcements.ZONE);
-        // 每天的弹窗上限按“条”算（设计 4.1）：今天已经弹过的公告照自己的频率继续弹，只有其他公告让到明天。
-        var poppedToday = receipts.values().stream().filter(r -> "POPUP".equals(r.slot()) && today.equals(r.lastImpressionDay())).map(Receipt::id).collect(java.util.stream.Collectors.toSet());
-        boolean popupToday = poppedToday.size() >= announcements.properties().popupDailyLimit();
-
         var slots = new LinkedHashMap<String, List<?>>();
-        for (String slot : List.of("POPUP", "TOP_BAR", "TODAY_BANNER", "TRY_BANNER")) {
+        for (String slot : List.of("TOP_BAR")) {
             var config = snapshot.slots().get(slot);
             var shown = new ArrayList<Notice>();
             if (config != null && config.enabled()) {
@@ -112,13 +108,11 @@ public class AnnouncementDelivery {
                 for (Row r : snapshot.rows()) {
                     var placement = r.placement(slot);
                     if (placement == null || !reaches(r, subject, now)) continue;
-                    boolean important = "IMPORTANT".equals(r.level());
-                    if ("POPUP".equals(slot) && popupToday && !important && !poppedToday.contains(r.id())) continue;
                     String frequency = effective(r, slot, config);
                     if (due(frequency, receipts.get(key(r.id(), slot, r.contentVersion())), today)) candidates.add(r);
                 }
                 candidates.sort(order());
-                int limit = "POPUP".equals(slot) ? 1 : Math.max(1, config.maxItems());
+                int limit = Math.max(1, config.maxItems());
                 for (Row r : candidates.stream().limit(limit).toList()) shown.add(notice(r, slot, effective(r, slot, config)));
             }
             slots.put(slot, shown);
@@ -126,7 +120,7 @@ public class AnnouncementDelivery {
         var inbox = inbox(subject, receipts);
         int unread = (int) inbox.stream().filter(i -> !i.read() && !i.ended()).count();
         slots.put("INBOX", inbox.stream().filter(i -> !i.ended()).limit(INBOX_ACTIVE_MAX).toList());
-        return new Active(true, slots, unread, popupToday);
+        return new Active(true, slots, unread);
     }
 
     /** The login page's announcement for visitors who are not signed in; frequency is the browser's business. */
@@ -239,10 +233,9 @@ public class AnnouncementDelivery {
                 .thenComparing(Comparator.comparingLong(Row::startsAtMs).reversed()).thenComparing(Row::id);
     }
 
-    /** The frequency in force for an announcement in a slot: important popups only once, else its own, else the slot default. */
+    /** The frequency in force for an announcement in a slot: its own, else the slot default. */
     private static String effective(Row r, String slot, Announcements.SlotRow config) {
         if ("INBOX".equals(slot)) return null;
-        if ("POPUP".equals(slot) && "IMPORTANT".equals(r.level())) return "ONCE";
         var placement = r.placement(slot);
         return placement != null && placement.frequency() != null ? placement.frequency() : config.defaultFrequency();
     }
