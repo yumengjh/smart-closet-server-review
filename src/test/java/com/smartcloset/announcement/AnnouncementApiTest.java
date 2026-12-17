@@ -181,6 +181,20 @@ class AnnouncementApiTest extends AnnouncementTestBase {
         assertEquals(1, active(s).path("slots").path("POPUP").size(), "the next day brings the other popup");
     }
 
+    @Test void theDailyLimitCountsAnnouncementsSoAnEveryOpenPopupKeepsPopping() throws Exception {
+        var s = session(account());
+        var everyOpen = publish("EVENT", 5, null, at("POPUP", "EVERY_OPEN"));
+        var other = publish("INFO", 1, null, at("POPUP", "EVERY_OPEN"));
+        assertEquals(everyOpen.id(), active(s).path("slots").path("POPUP").path(0).path("id").asString());
+        send(s, "MOBILE", everyOpen, "POPUP", "IMPRESSION");
+        var after = active(s);
+        assertTrue(after.path("popupToday").asBoolean());
+        assertEquals(everyOpen.id(), after.path("slots").path("POPUP").path(0).path("id").asString(), "the one that used today's popup keeps its own frequency");
+        long now = System.currentTimeMillis();
+        db.update("UPDATE announcement SET starts_at_ms=?,ends_at_ms=? WHERE id=?", now - 2 * DAY, now - 1000, everyOpen.id()); invalidate();
+        assertEquals(0, active(s).path("slots").path("POPUP").size(), "another announcement still waits for tomorrow: " + other.id());
+    }
+
     @Test void readStateWithdrawingAndRemindingAgain() throws Exception {
         var s = session(account());
         var a = publish(at("TODAY_BANNER", null), at("INBOX", null));

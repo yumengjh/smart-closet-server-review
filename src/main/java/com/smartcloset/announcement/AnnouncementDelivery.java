@@ -99,8 +99,9 @@ public class AnnouncementDelivery {
         var snapshot = announcements.snapshot();
         var receipts = receipts(username);
         LocalDate today = LocalDate.now(Announcements.ZONE);
-        int popups = (int) receipts.values().stream().filter(r -> "POPUP".equals(r.slot()) && today.equals(r.lastImpressionDay())).count();
-        boolean popupToday = popups >= announcements.properties().popupDailyLimit();
+        // 每天的弹窗上限按“条”算（设计 4.1）：今天已经弹过的公告照自己的频率继续弹，只有其他公告让到明天。
+        var poppedToday = receipts.values().stream().filter(r -> "POPUP".equals(r.slot()) && today.equals(r.lastImpressionDay())).map(Receipt::id).collect(java.util.stream.Collectors.toSet());
+        boolean popupToday = poppedToday.size() >= announcements.properties().popupDailyLimit();
 
         var slots = new LinkedHashMap<String, List<?>>();
         for (String slot : List.of("POPUP", "TOP_BAR", "TODAY_BANNER", "TRY_BANNER")) {
@@ -112,7 +113,7 @@ public class AnnouncementDelivery {
                     var placement = r.placement(slot);
                     if (placement == null || !reaches(r, subject, now)) continue;
                     boolean important = "IMPORTANT".equals(r.level());
-                    if ("POPUP".equals(slot) && popupToday && !important) continue;
+                    if ("POPUP".equals(slot) && popupToday && !important && !poppedToday.contains(r.id())) continue;
                     String frequency = effective(r, slot, config);
                     if (due(frequency, receipts.get(key(r.id(), slot, r.contentVersion())), today)) candidates.add(r);
                 }
