@@ -42,7 +42,7 @@ public class SecurityConfiguration {
         cors.setAllowedOrigins(properties.allowedOrigins());
         cors.setAllowCredentials(true);
         cors.setAllowedMethods(List.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        cors.setAllowedHeaders(List.of("Content-Type", "X-XSRF-TOKEN", "Idempotency-Key", "X-Upload-Owner", "X-Closet-Account", AppClientGate.HEADER, "Accept"));
+        cors.setAllowedHeaders(List.of("Content-Type", "X-XSRF-TOKEN", "Idempotency-Key", "X-Guest-Visitor", "X-Upload-Owner", "X-Closet-Account", AppClientGate.HEADER, "Accept"));
         cors.setExposedHeaders(List.of("Location", "Retry-After"));
         cors.setMaxAge(600L);
         source.registerCorsConfiguration("/api/**", cors);
@@ -154,6 +154,12 @@ public class SecurityConfiguration {
                     // Announcements (design 2026-12-17): the login-page list, the pictures and the event report are open; the report still needs CSRF.
                     .requestMatchers(HttpMethod.GET, "/api/announcements/public", "/api/announcements/*/image", "/api/announcements/*/thumb").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/announcements/events").permitAll()
+                    // Guest experience (design 2026-12-17, #322): open to signed-out visitors; POSTs still need CSRF. The controller answers 404 while it is off.
+                    .requestMatchers(HttpMethod.GET, "/api/app/guest", "/api/guest/**").permitAll()
+                    .requestMatchers(HttpMethod.HEAD, "/api/app/guest", "/api/guest/**").permitAll()
+                    .requestMatchers(HttpMethod.POST, "/api/guest/**").permitAll()
+                    // Help articles for guests: the controller answers 401 to signed-out callers while the guest experience is off.
+                    .requestMatchers(HttpMethod.GET, "/api/agent/help", "/api/agent/help/**").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/public/creations/showcases", "/api/public/creations/showcases/*/image").permitAll()
                     .requestMatchers(HttpMethod.HEAD, "/api/public/creations/showcases", "/api/public/creations/showcases/*/image").permitAll()
                     // #195: the only anonymous try-on route, a short-lived random-token capability for one reference image.

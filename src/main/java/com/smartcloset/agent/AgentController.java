@@ -65,7 +65,12 @@ public class AgentController {
     @PostMapping("/proposals/{id}/accept") public Object accept(@PathVariable String id,@RequestBody Accept input){return service.accept(ClosetIdentity.username(),id,input.context(),Boolean.TRUE.equals(input.current()));}
     @PostMapping("/runs/{id}/ack") public ResponseEntity<Void> canvasAck(@PathVariable String id,@RequestBody AgentCanvasRuns.Ack ack){canvasRuns.ack(ClosetIdentity.username(),id,ack);return ResponseEntity.noContent().build();}
     @PostMapping("/runs/{id}/cancel") public ResponseEntity<Void> canvasCancel(@PathVariable String id){canvasRuns.cancel(ClosetIdentity.username(),id);return ResponseEntity.noContent().build();}
-    @GetMapping("/help") public Object help(){return help.articles();}
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private com.smartcloset.guest.GuestSettings guestSettings;
+    /** Open to signed-out visitors only while the guest experience is on (design 2026-12-17); otherwise unchanged: 401. */
+    @GetMapping("/help") public Object help(){
+        if(ClosetIdentity.accountUsername()==null&&(guestSettings==null||!guestSettings.enabled()))throw new com.smartcloset.image.ProcessingException(HttpStatus.UNAUTHORIZED,"AUTHENTICATION_REQUIRED","登录已失效，请重新登录。");
+        return help.articles();
+    }
     @PostMapping("/internal/permits") public Object permits(@RequestHeader(value="Authorization",defaultValue="") String authorization,@RequestBody JsonNode input){return service.permit(authorization.startsWith("Bearer ")?authorization.substring(7):"",input);}
     @PostMapping("/internal/tool") public Object tool(@RequestHeader(value="Authorization",defaultValue="") String authorization,@RequestBody AgentService.ToolRequest call) {
         return service.tool(authorization.startsWith("Bearer ")?authorization.substring(7):"",call);
