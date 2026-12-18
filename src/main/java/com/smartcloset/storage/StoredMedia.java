@@ -87,7 +87,8 @@ public class StoredMedia {
         return ok(type, personal).body(bytes);
     }
 
-    private static ResponseEntity.HeadersBuilder<?> sharedRedirect(BlobStore.Link link) {
+    /** Also used by the guest media route (snapshot pictures in the bucket). */
+    public static ResponseEntity.HeadersBuilder<?> sharedRedirect(BlobStore.Link link) {
         // Cache the redirect no longer than the link works, keeping a minute of margin.
         long left = (link.expiresAtMs() - System.currentTimeMillis()) / 1000 - 60;
         return ResponseEntity.status(HttpStatus.FOUND).location(link.uri())
