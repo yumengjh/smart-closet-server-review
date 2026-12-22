@@ -85,11 +85,13 @@ public class SecurityConfiguration {
             @Override protected void additionalAuthenticationChecks(org.springframework.security.core.userdetails.UserDetails user,
                     org.springframework.security.authentication.UsernamePasswordAuthenticationToken authentication) {
                 super.additionalAuthenticationChecks(user, authentication);
-                var state = jdbc.queryForList("SELECT enabled,purge_at_ms FROM closet_user WHERE username=?", user.getUsername()).stream().findFirst().orElse(null);
+                var state = jdbc.queryForList("SELECT enabled,purge_at_ms,closed_by_admin FROM closet_user WHERE username=?", user.getUsername()).stream().findFirst().orElse(null);
                 boolean enabled = state != null && ((Number) state.get("ENABLED")).intValue() != 0;
                 Number purgeAt = state == null ? null : (Number) state.get("PURGE_AT_MS");
+                // Closed by an administrator: the owner cannot undo it, so it answers like a disabled account.
+                boolean mayUndo = state != null && ((Number) state.get("CLOSED_BY_ADMIN")).intValue() == 0;
                 // Only after the password matched, so nobody else learns that the account exists or is closing.
-                if (!enabled && purgeAt != null && purgeAt.longValue() > System.currentTimeMillis()) throw new AccountClosingException(user.getUsername(), purgeAt.longValue());
+                if (!enabled && mayUndo && purgeAt != null && purgeAt.longValue() > System.currentTimeMillis()) throw new AccountClosingException(user.getUsername(), purgeAt.longValue());
                 if (!enabled) throw new org.springframework.security.authentication.BadCredentialsException("账号或密码不正确。");
             }
         };
