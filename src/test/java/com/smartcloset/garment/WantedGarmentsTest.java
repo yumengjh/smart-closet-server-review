@@ -185,6 +185,7 @@ class WantedGarmentsTest {
         assertNull(preferences.update(owner, Map.of("lastPage", "/outfits")).lastPage(), "the last page is only kept while the start page is last");
         assertEquals("/garment/abc-123", preferences.update(owner, Map.of("startPage", "last", "lastPage", "/garment/abc-123")).lastPage());
         assertEquals("/try/album", preferences.update(owner, Map.of("lastPage", "/try/album")).lastPage());
+        assertEquals("/fitting", preferences.update(owner, Map.of("lastPage", "/fitting")).lastPage());
         for (Object bad : List.of("/try-on", "/admin", "/login", "/wardrobe?q=1", "https://example.com/today", "/garment/../x", 3))
             assertThrows(ProcessingException.class, () -> preferences.update(owner, Map.of("lastPage", bad)), String.valueOf(bad));
         assertThrows(ProcessingException.class, () -> preferences.update(owner, Map.of("startPage", "admin")));

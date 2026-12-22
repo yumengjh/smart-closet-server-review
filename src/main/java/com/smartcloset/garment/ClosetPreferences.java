@@ -33,7 +33,7 @@ public class ClosetPreferences {
     static final Set<String> WARDROBE_LAYOUTS = Set.of("grid", "rack");
     /** In-app pages worth reopening; sign-in, admin, the camera and one-off flows are left out. No query string. */
     static final Pattern LAST_PAGE = Pattern.compile(
-            "/(today|wardrobe|outfits|try|try/album|inspirations|collections|settings|trash|pending|tasks|help|vip"
+            "/(today|wardrobe|outfits|try|fitting|try/album|inspirations|collections|settings|trash|pending|tasks|help|vip"
                     + "|(garment|outfits|inspirations|collections)/[A-Za-z0-9-]{1,64})");
     static final Set<String> OWNERSHIPS = Set.of("ALL", "OWNED", "WANTED");
     static final Set<String> IMAGE_STYLES = Set.of("ALL", "PHOTO", "ILLUSTRATION", "SKETCH", "OTHER");
