@@ -85,8 +85,12 @@ public class SecurityConfiguration {
             @Override protected void additionalAuthenticationChecks(org.springframework.security.core.userdetails.UserDetails user,
                     org.springframework.security.authentication.UsernamePasswordAuthenticationToken authentication) {
                 super.additionalAuthenticationChecks(user, authentication);
-                var enabled = jdbc.queryForObject("SELECT enabled FROM closet_user WHERE username=?", Integer.class, user.getUsername());
-                if (enabled == null || enabled == 0) throw new org.springframework.security.authentication.BadCredentialsException("账号或密码不正确。");
+                var state = jdbc.queryForList("SELECT enabled,purge_at_ms FROM closet_user WHERE username=?", user.getUsername()).stream().findFirst().orElse(null);
+                boolean enabled = state != null && ((Number) state.get("ENABLED")).intValue() != 0;
+                Number purgeAt = state == null ? null : (Number) state.get("PURGE_AT_MS");
+                // Only after the password matched, so nobody else learns that the account exists or is closing.
+                if (!enabled && purgeAt != null && purgeAt.longValue() > System.currentTimeMillis()) throw new AccountClosingException(user.getUsername(), purgeAt.longValue());
+                if (!enabled) throw new org.springframework.security.authentication.BadCredentialsException("账号或密码不正确。");
             }
         };
         provider.setPasswordEncoder(encoder);
@@ -140,7 +144,7 @@ public class SecurityConfiguration {
                     .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC).permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/agent/internal/tool", "/api/agent/internal/permits").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/auth/csrf").permitAll()
-                    .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/register").permitAll()
+                    .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/reactivate", "/api/auth/register").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/auth/registration").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/auth/portable-login").permitAll()
                     // Email codes and password reset (design 2026-11-24 §4.4): signed-out visitors, CSRF still applies; 404 while mail is off.

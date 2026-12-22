@@ -19,7 +19,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 final class ExpectedAccountFilter extends OncePerRequestFilter {
     static final String HEADER = "X-Closet-Account";
     private static final Set<String> READ_ONLY = Set.of("GET", "HEAD", "OPTIONS", "TRACE");
-    private static final Set<String> SIGN_IN = Set.of("/api/auth/login", "/api/auth/register", "/api/auth/portable-login");
+    private static final Set<String> SIGN_IN = Set.of("/api/auth/login", "/api/auth/reactivate", "/api/auth/register", "/api/auth/portable-login");
 
     @Override protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain) throws ServletException, IOException {
         String expected = request.getHeader(HEADER);

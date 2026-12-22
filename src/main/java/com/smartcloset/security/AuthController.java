@@ -31,15 +31,13 @@ public class AuthController {
     public record PasswordChange(String currentPassword, String newPassword, Boolean signOutOthers) {}
     public record AnalyticsView(boolean optOut) {}
     /** {@code emailBound} / {@code emailMasked} appear only on /me while mail is on; null fields are left out, so nothing changes with mail off. */
-    public record UserView(String username, String role, boolean mustChangePassword, boolean portableLogin, String displayName,
+    public record UserView(String username, String role, boolean mustChangePassword, boolean portableLogin, String displayName, String avatar,
                            @JsonInclude(JsonInclude.Include.NON_NULL) AnalyticsView analytics,
                            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean emailBound,
                            @JsonInclude(JsonInclude.Include.NON_NULL) String emailMasked) {
-        public UserView(String username, String role, boolean mustChangePassword, boolean portableLogin, String displayName) {
-            this(username, role, mustChangePassword, portableLogin, displayName, null, null, null);
-        }
-        public UserView(String username, String role, boolean mustChangePassword, boolean portableLogin, String displayName, AnalyticsView analytics) {
-            this(username, role, mustChangePassword, portableLogin, displayName, analytics, null, null);
+        UserView(ClosetAccountService.Profile p, boolean portableLogin) { this(p, portableLogin, null, null, null); }
+        UserView(ClosetAccountService.Profile p, boolean portableLogin, AnalyticsView analytics, Boolean emailBound, String emailMasked) {
+            this(p.username(), p.role(), p.mustChangePassword(), portableLogin, p.displayName(), p.avatar(), analytics, emailBound, emailMasked);
         }
     }
     private final AuthenticationManager authentication;
@@ -70,6 +68,15 @@ public class AuthController {
 
     /** Every authentication failure (unknown, wrong password, disabled, locked) answers the same 401 so accounts cannot be probed. */
     @PostMapping("/login") public ResponseEntity<?> login(@RequestBody Credentials typed, HttpServletRequest request, HttpServletResponse response) {
+        return login(typed, false, request, response);
+    }
+
+    /** Undoes a closing that is still waiting and signs in; needs the password again. Otherwise the same as /login. */
+    @PostMapping("/reactivate") public ResponseEntity<?> reactivate(@RequestBody Credentials typed, HttpServletRequest request, HttpServletResponse response) {
+        return login(typed, true, request, response);
+    }
+
+    private ResponseEntity<?> login(Credentials typed, boolean reopen, HttpServletRequest request, HttpServletResponse response) {
         // Design 2026-11-24 §4.4: with mail on, a bound address is turned into its username first, so both spellings share one throttle count.
         String loginName = emails.resolveLogin(typed.username());
         var credentials = loginName == typed.username() ? typed : new Credentials(loginName, typed.password());
@@ -84,6 +91,15 @@ public class AuthController {
             var auth = authentication.authenticate(UsernamePasswordAuthenticationToken.unauthenticated(credentials.username(), credentials.password()));
             throttle.loginSucceeded(auth.getName(), address);
             return ResponseEntity.ok(signIn(auth, request, response));
+        } catch (AccountClosingException e) {
+            throttle.loginSucceeded(e.username(), address);
+            if (!reopen) return ResponseEntity.status(HttpStatus.CONFLICT).header("Cache-Control", "no-store")
+                    .body(Map.of("code", "ACCOUNT_CLOSING", "message", "这个账号正在注销。", "purgeAtMs", e.purgeAtMs()));
+            if (!accounts.reopen(e.username())) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("code", "BAD_CREDENTIALS", "message", "账号或密码不正确。"));
+            events.record(e.username(), e.username(), "REACTIVATED", null);
+            var account = accounts.find(e.username());
+            return ResponseEntity.ok(signIn(UsernamePasswordAuthenticationToken.authenticated(account.username(), null,
+                    List.of(new SimpleGrantedAuthority("ROLE_" + account.role()))), request, response));
         } catch (AuthenticationException e) {
             audit.loginFailed(credentials.username());
             // The failure just booked may have been the one that reaches the limit: show the lock at the moment it engages.
@@ -144,8 +160,7 @@ public class AuthController {
         loginSessions.onLogin(auth, request, response);
         accounts.recordLogin(auth.getName());
         events.record(auth.getName(), auth.getName(), "LOGIN_SUCCEEDED", null);
-        var user = accounts.find(auth.getName());
-        return new UserView(user.username(), user.role(), user.mustChangePassword(), false, accounts.displayName(user.username()));
+        return new UserView(accounts.profile(auth.getName()), false);
     }
 
     @PostMapping("/portable-login") public ResponseEntity<?> portableLogin(@RequestBody PortableLoginRequest request, HttpServletRequest servletRequest, HttpServletResponse response) {
@@ -163,7 +178,7 @@ public class AuthController {
         contexts.saveContext(context, servletRequest, response);
         loginSessions.onLogin(auth, servletRequest, response);
         events.record(owner, owner, "LOGIN_SUCCEEDED", "via=portable-link");
-        return ResponseEntity.ok().header("Cache-Control", "no-store").body(new UserView(owner, account.role(), account.mustChangePassword(), true, accounts.displayName(owner)));
+        return ResponseEntity.ok().header("Cache-Control", "no-store").body(new UserView(accounts.profile(owner), true));
     }
 
     @GetMapping("/portable-links") public ResponseEntity<List<PortableLoginService.Link>> portableLinks() {
@@ -182,12 +197,12 @@ public class AuthController {
     }
 
     @GetMapping("/me") public UserView me(HttpServletRequest request) {
-        String name = ClosetIdentity.username(); var user = accounts.find(name);
+        String name = ClosetIdentity.username(); var user = accounts.profile(name);
         if (user == null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.UNAUTHORIZED);
         AnalyticsView analyticsView = analytics.available() ? new AnalyticsView("ADMIN".equals(user.role()) || preferences.analyticsOptOut(name)) : null;
         var email = emails.available() ? emails.view(name) : null;
-        return new UserView(user.username(), user.role(), user.mustChangePassword(),
-                request.getSession(false) != null && request.getSession(false).getAttribute(PortableLoginService.SESSION_LINK) != null, accounts.displayName(name), analyticsView,
+        return new UserView(user,
+                request.getSession(false) != null && request.getSession(false).getAttribute(PortableLoginService.SESSION_LINK) != null, analyticsView,
                 email == null ? null : email.emailBound(), email == null ? null : email.emailMasked());
     }
 

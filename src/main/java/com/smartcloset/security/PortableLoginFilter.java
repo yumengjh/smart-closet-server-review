@@ -28,10 +28,10 @@ final class PortableLoginFilter extends OncePerRequestFilter {
         if (grant instanceof String id) {
             if (auth == null || !links.validSession(id, auth.getName())) {
                 session.invalidate(); SecurityContextHolder.clearContext();
-                boolean loginEntry = path.equals("/api/auth/csrf") || path.equals("/api/auth/login") || path.equals("/api/auth/portable-login");
+                boolean loginEntry = path.equals("/api/auth/csrf") || path.equals("/api/auth/login") || path.equals("/api/auth/reactivate") || path.equals("/api/auth/portable-login");
                 if (path.startsWith("/api/") && !loginEntry) { deny(response, 401, "登录授权已撤销或到期，请重新登录。"); return; }
             } else if (path.equals("/api/auth/password") || path.startsWith("/api/auth/portable-links")
-                    || path.startsWith("/api/auth/sessions") || path.equals("/api/auth/deactivate")
+                    || path.startsWith("/api/auth/sessions") || path.equals("/api/auth/deactivate") || path.equals("/api/auth/closing-preview")
                     || path.equals("/api/auth/email") || path.startsWith("/api/auth/email/")) {
                 if (audit != null) audit.accessDenied(request, auth, "reason=PORTABLE_SESSION");
                 deny(response, 403, "链接登录不能修改密码或管理登录授权，请使用账号密码登录。"); return;

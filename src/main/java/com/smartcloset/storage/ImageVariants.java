@@ -124,23 +124,22 @@ public class ImageVariants {
     }
 
     /**
-     * Removes every scaled copy of an original that is about to be deleted for good (回收站彻底删除), on this disk and in
-     * the bucket. Call it before deleting the original: copies are named after the original's current version. Returns
-     * how many copies were removed; a copy that cannot be removed is only logged (it can no longer be reached by key).
+     * Removes every scaled copy of an original that is about to be deleted for good, on this disk and in the bucket. Call it
+     * before deleting the original: copies are named after the original's current version. The bucket is asked which copies it
+     * has (one listing) instead of being sent a delete for every possible size. Throws when the bucket fails, so the caller's
+     * queue tries again. Returns how many local copies were removed.
      */
     public int forget(String key) throws IOException {
         String version = store.version(key);
         if (version == null) return 0;
+        String base = hash(key + "|" + version) + "-w";
+        if (bucket) for (var copy : store.list(bucketKey(base))) store.delete(copy.key());
         int removed = 0;
         for (int width : WIDTHS) for (String extension : new String[] {"webp", "png", "jpg"}) {
-            String name = hash(key + "|" + version) + "-w" + width + "." + extension;
+            String name = base + width + "." + extension;
             Path file = root.resolve(name.substring(0, 2)).resolve(name);
             if (Files.deleteIfExists(file)) removed++;
             Files.deleteIfExists(marker(file));
-            if (bucket) {
-                try { store.delete(bucketKey(name)); }
-                catch (IOException | RuntimeException e) { log.warn("Thumbnail {} could not be removed from the bucket: {}", bucketKey(name), e.getMessage()); }
-            }
         }
         return removed;
     }

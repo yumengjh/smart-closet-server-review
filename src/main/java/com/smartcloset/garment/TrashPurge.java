@@ -2,11 +2,9 @@ package com.smartcloset.garment;
 
 import com.smartcloset.image.ProcessingException;
 import com.smartcloset.outfit.OutfitRepository;
-import com.smartcloset.storage.ImageVariants;
-import com.smartcloset.workflow.WorkflowFiles;
+import com.smartcloset.storage.BlobDeletions;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
-import java.io.IOException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.Executors;
@@ -30,7 +28,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 其余单品不动。不动的：推荐日志、穿着记录、推荐反馈与风格信号（只是历史里的 id，读取方按 id 汇总，缺了就跳过），已生成的
  * 上身图与作品（独立的图片），预设库（预设图片是复制出来的系统图片）。仍有任务在跑的衣物本轮跳过，下一轮再删。
  *
- * <p>先在一个事务里删数据库，提交后再删文件：文件删失败只会留下再也读不到的孤儿文件（记日志），不会出现记录还在、图片没了。
+ * <p>数据库记录与待删文件清单（{@link BlobDeletions}）在同一个事务里提交，请求随即返回；图片由后台删除并重试，不让用户等存储桶。
  */
 @Component
 public class TrashPurge {
@@ -46,20 +44,19 @@ public class TrashPurge {
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
-    private final WorkflowFiles files;
-    private final ImageVariants variants;
+    private final BlobDeletions deletions;
     private final OutfitRepository outfits;
     private final int retentionDays;
     private final boolean autoPurge;
     private final Duration interval;
     private ScheduledExecutorService timer;
 
-    public TrashPurge(JdbcTemplate jdbc, PlatformTransactionManager manager, WorkflowFiles files, ImageVariants variants, OutfitRepository outfits,
+    public TrashPurge(JdbcTemplate jdbc, PlatformTransactionManager manager, BlobDeletions deletions, OutfitRepository outfits,
                       @Value("${closet.trash.retention-days:30}") int retentionDays,
                       @Value("${closet.trash.auto-purge-enabled:true}") boolean autoPurge,
                       @Value("${closet.trash.sweep-interval:PT1H}") Duration interval) {
         if (retentionDays < MIN_DAYS) throw new IllegalArgumentException("closet.trash.retention-days 至少为 " + MIN_DAYS + " 天。");
-        this.jdbc = jdbc; this.tx = new TransactionTemplate(manager); this.files = files; this.variants = variants; this.outfits = outfits;
+        this.jdbc = jdbc; this.tx = new TransactionTemplate(manager); this.deletions = deletions; this.outfits = outfits;
         this.retentionDays = retentionDays; this.autoPurge = autoPurge; this.interval = interval;
     }
 
@@ -158,28 +155,12 @@ public class TrashPurge {
                 jdbc.update("DELETE FROM generation_attempt WHERE job_id IN (" + in + ")", args);
                 jdbc.update("DELETE FROM image_asset WHERE job_id IN (" + in + ")", args);
                 jdbc.update("DELETE FROM workflow_job WHERE id IN (" + in + ")", args);
+                for (String job : doomedJobs) deletions.enqueue(BlobDeletions.PREFIX, "workflows/" + job + "/", "TRASH", 1);
             }
             return Result.PURGED;
         });
-        if (result == Result.PURGED) for (String job : doomedJobs) deleteFiles(job);
+        if (result == Result.PURGED) deletions.soon();
         return result;
-    }
-
-    /** 任务目录下的全部文件（原图、各步结果、识别与回执 JSON）及其缩略图。 */
-    private void deleteFiles(String job) {
-        try {
-            for (var entry : files.store().list("workflows/" + job + "/")) {
-                try { variants.forget(entry.key()); files.store().delete(entry.key()); }
-                catch (IOException | RuntimeException e) { log.warn("Trash purge could not remove file {}: {}", entry.key(), e.getClass().getSimpleName()); }
-            }
-        } catch (IOException | RuntimeException e) { log.warn("Trash purge could not list files of job {}: {}", job, e.getClass().getSimpleName()); }
-        // 本地目录（旧版的 job.json 等始终在本机）连同空目录一起删。
-        var dir = files.directory(UUID.fromString(job));
-        if (java.nio.file.Files.isDirectory(dir)) {
-            try (var walk = java.nio.file.Files.walk(dir)) {
-                for (var path : walk.sorted(Comparator.reverseOrder()).toList()) java.nio.file.Files.deleteIfExists(path);
-            } catch (IOException | RuntimeException e) { log.warn("Trash purge could not remove directory of job {}: {}", job, e.getClass().getSimpleName()); }
-        }
     }
 
     private static String marks(Collection<?> values) { return String.join(",", Collections.nCopies(values.size(), "?")); }
