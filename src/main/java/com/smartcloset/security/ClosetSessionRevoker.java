@@ -30,6 +30,12 @@ public class ClosetSessionRevoker {
         return jdbc.update("DELETE FROM SPRING_SESSION WHERE PRINCIPAL_NAME=? AND SESSION_ID<>?", username, currentSessionId);
     }
 
+    /** Removes the session with this {@link #reference}; false when the account has no such session. */
+    public boolean revokeOne(String username, String sessionRef) {
+        return sessions.findByPrincipalName(username).values().stream().filter(s -> reference(s.getId()).equals(sessionRef)).findFirst()
+                .map(s -> jdbc.update("DELETE FROM SPRING_SESSION WHERE PRINCIPAL_NAME=? AND SESSION_ID=?", username, s.getId()) > 0).orElse(false);
+    }
+
     public List<OwnSession> list(String username, String currentSessionId) {
         long now = System.currentTimeMillis();
         return sessions.findByPrincipalName(username).values().stream().filter(s -> !s.isExpired())

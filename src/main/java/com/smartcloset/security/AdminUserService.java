@@ -16,7 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AdminUserService {
     public record Summary(String username, String displayName, String role, boolean enabled, boolean mustChangePassword, String registeredVia,
-            long createdAtMs, Long lastLoginAtMs, Long deactivatedAtMs, int garmentCount,
+            long createdAtMs, Long lastLoginAtMs, Long deactivatedAtMs, int garmentCount, String avatar, Long purgeAtMs,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String emailMasked) {}
     public record Page(List<Summary> items, long total, int page, int size) {}
     public record Credential(String username, String temporaryPassword) {}
@@ -47,15 +47,15 @@ public class AdminUserService {
         var pageArgs = new ArrayList<>(args); pageArgs.add(size); pageArgs.add((long) (page - 1) * size);
         // Design 2026-11-24 §4.5: the masked address appears only while mail is available; null is left out, so nothing changes with mail off.
         boolean showEmail = mail.available();
-        var rows = jdbc.query("SELECT username,display_name,role,enabled,must_change_password,registered_via,created_at_ms,last_login_at_ms,deactivated_at_ms"
+        var rows = jdbc.query("SELECT username,display_name,role,enabled,must_change_password,registered_via,created_at_ms,last_login_at_ms,deactivated_at_ms,avatar,purge_at_ms"
                 + (showEmail ? ",email" : "") + " FROM closet_user"
                 + where + " ORDER BY created_at_ms DESC, username LIMIT ? OFFSET ?",
                 (r, n) -> new Summary(r.getString(1), r.getString(2), r.getString(3), r.getInt(4) != 0, r.getInt(5) != 0, r.getString(6), r.getLong(7),
-                        r.getObject(8, Long.class), r.getObject(9, Long.class), 0,
-                        showEmail ? com.smartcloset.mail.MailService.mask(r.getString(10)) : null), pageArgs.toArray());
+                        r.getObject(8, Long.class), r.getObject(9, Long.class), 0, AccountAvatars.resolve(r.getString(10), r.getString(1)), r.getObject(11, Long.class),
+                        showEmail ? com.smartcloset.mail.MailService.mask(r.getString(12)) : null), pageArgs.toArray());
         var garments = garmentCounts(rows.stream().map(Summary::username).toList());
         var items = rows.stream().map(s -> new Summary(s.username(), s.displayName(), s.role(), s.enabled(), s.mustChangePassword(), s.registeredVia(),
-                s.createdAtMs(), s.lastLoginAtMs(), s.deactivatedAtMs(), garments.getOrDefault(s.username(), 0), s.emailMasked())).toList();
+                s.createdAtMs(), s.lastLoginAtMs(), s.deactivatedAtMs(), garments.getOrDefault(s.username(), 0), s.avatar(), s.purgeAtMs(), s.emailMasked())).toList();
         return new Page(items, total, page, size);
     }
 
