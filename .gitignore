@@ -1,0 +1,64 @@
+target/
+data/
+models/*.onnx
+models/*.part
+models/embedding-*
+models/image-*
+models/.image-model-*/
+models/.download-parts/
+models/.download-*/
+.idea/
+*.iml
+.DS_Store
+.local/
+/samples/
+
+# Backend images are local samples, reports, or published frontend resources.
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.avif
+*.bmp
+*.tif
+*.tiff
+*.heic
+*.ico
+*.svg
+# The production SPA bundle is built from ../smart-closet and deployed separately.
+/src/main/resources/static/index.html
+/src/main/resources/static/manifest.webmanifest
+/src/main/resources/static/sw.js
+/src/main/resources/static/assets/
+/src/main/resources/static/tryon-pose/
+# Browser verification snapshots and logs are local artifacts.
+/.playwright-cli/
+/.playwright-mcp/
+
+# Agent runtime dependencies and compiled output are recreated by npm scripts.
+/agent-runtime/node_modules/
+/agent-runtime/dist/
+
+.env
+.env.*
+
+# Local tool workspaces, browser artifacts and transient planning state.
+/.archify/
+/output/
+/tmp/
+/.cache/
+/.planning/.active_plan
+/.planning/*/.attestation
+*.log
+.agents/
+# Generated from the frontend public/licenses directory.
+/src/main/resources/static/licenses/
+
+# Generated scanner reports contain local analysis, not source.
+/security-reports/
+
+# Local IDE settings.
+/.openidea/
+# Claude worktrees are separate local checkouts, not repository source.
+/.claude/worktrees/
